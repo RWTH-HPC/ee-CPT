@@ -31,6 +31,11 @@
 
 #include <omp-tools.h>
 
+//Likwid
+#ifdef LIKWID
+#include "likwid.h"
+#endif 
+
 //#define DEBUG_CLOCKS 1
 
 #define ANALYSIS_FLAGS "OTFCPT_OPTIONS"
@@ -205,6 +210,10 @@ struct THREAD_CLOCK : public SYNC_CLOCK, MPI_COUNTS {
 #if DEBUG_CLOCKS
     Print("Stopping at ", loc);
 #endif
+
+#ifdef LIKWID
+		std::cout << power_read;
+#endif 
     if (cc != CLOCK_OMP_ONLY) {
       if (!analysis_flags->running)
         return;
