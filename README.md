@@ -11,7 +11,7 @@ Critical path approach on the energy efficiency
 		module purge
 		module load gompi
 		module load Clang
-		module load Likwid
+		module load likwid
 	```
 	
 - before running the `Makefile`: 
@@ -28,9 +28,11 @@ Critical path approach on the energy efficiency
 	
 ## TODO
 
-- confirm with Joachim if there's a bug here: 
+- confirm with Joachim if there's a bug here - YES
 ```
 hello: ompt-critical.cpp:558: void ompt_tsan_implicit_task(ompt_scope_endpoint_t, ompt_data_t *, ompt_data_t *, unsigned int, unsigned int, int): Assertion `thread_local_clock->stopped_clock == true' failed.
 ```
 
-- random segmentation fault by the end of the run, because of the MPI wrapper? 
+- random segmentation fault by the end of the run, because of the MPI wrapper? - FIXED
+
+- create imbalanced openmp code for testing the energy read

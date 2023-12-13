@@ -58,7 +58,7 @@ public:
   int flush_shadow{0};
 #endif
   int print_max_rss{0};
-  int verbose{0};
+  int verbose{1};
   int enabled{1};
   int stopped{0};
   bool running{false};
@@ -210,9 +210,8 @@ struct THREAD_CLOCK : public SYNC_CLOCK, MPI_COUNTS {
 #if DEBUG_CLOCKS
     Print("Stopping at ", loc);
 #endif
-
 #ifdef LIKWID
-		std::cout << power_read;
+		
 #endif 
     if (cc != CLOCK_OMP_ONLY) {
       if (!analysis_flags->running)
