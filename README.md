@@ -36,3 +36,14 @@ hello: ompt-critical.cpp:558: void ompt_tsan_implicit_task(ompt_scope_endpoint_t
 - random segmentation fault by the end of the run, because of the MPI wrapper? - FIXED
 
 - create imbalanced openmp code for testing the energy read
+
+- measure the cost of performing power_read in CLAIX (time spent, ideal frequency of checking power info) - maybe a comparison with `perf`
+
+- Helper for: handling Likwid, handling libusermetric, handling communication with cluster cockpit
+
+- [Good to have] benchmarking overhead from libusermetric
+
+## References 
+
+- ExaHype energy module: https://www5.in.tum.de/exahype/source/ExaHyPE/html/de/d25/LikwidPowerAndEnergyMonitoringModule_8cpp_source.html
+- Likwid User Metric: https://github.com/RRZE-HPC/LMS/tree/master/nodes/libusermetric 
