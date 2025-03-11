@@ -8,6 +8,8 @@
 #include <execinfo.h>
 #include <mpi.h>
 
+#include "handle-data.h"
+#include "ipc-data.h"
 #include "mpi-critical.h"
 
 std::vector<double> timeOffsets;
@@ -16,37 +18,23 @@ void MpiHappensAfter(ipcData &uc, int remote) { MpiHappensAfter(&uc, remote); }
 void MpiHappensAfter(ipcData *uc, int remote) {
   if (!analysis_flags->running)
     return;
-  assert(thread_local_clock->stopped_mpi_clock == true);
+  thread_local_clock->assertMpiStopped(true);
   assert(remote >= -1);
-  double offset = 0;
-#ifdef DO_OFFSET
-  if (remote != -1)
-    offset = timeOffsets[remote];
-#endif
-  update_maximum(thread_local_clock->useful_computation_critical,
-                 uc->uc_double[0]);
-  update_maximum(thread_local_clock->outsidempi_critical, uc->uc_double[1]);
-  update_maximum(thread_local_clock->outsideomp_critical,
-                 uc->uc_double[2] - offset);
-  update_maximum(thread_local_clock->outsideomp_critical_nooffset,
-                 uc->uc_double[3]);
+  thread_local_clock->useful_computation_critical.maxUpdate(
+      BaseMetric{uc->values[0]});
+  thread_local_clock->outsidempi_critical.maxUpdate(BaseMetric{uc->values[1]});
+  thread_local_clock->outsideomp_critical.maxUpdate(BaseMetric{uc->values[2]});
 }
 
-double *loadThreadTimers(ipcData &uc, int remote) {
+ipcMetric *loadThreadTimers(ipcData &uc, int remote) {
   return loadThreadTimers(&uc, remote);
 }
 
-double *loadThreadTimers(ipcData *uc, int remote) {
-  double offset = 0;
-#ifdef DO_OFFSET
-  if (remote != -1)
-    offset = timeOffsets[remote];
-#endif
-  uc->uc_double[0] = thread_local_clock->useful_computation_critical.load();
-  uc->uc_double[1] = thread_local_clock->outsidempi_critical.load();
-  uc->uc_double[2] = thread_local_clock->outsideomp_critical.load() + offset;
-  uc->uc_double[3] = thread_local_clock->outsideomp_critical_nooffset.load();
-  return uc->uc_double;
+ipcMetric *loadThreadTimers(ipcData *uc, int remote) {
+  thread_local_clock->useful_computation_critical.loadValues(uc->values[0]);
+  thread_local_clock->outsidempi_critical.loadValues(uc->values[1]);
+  thread_local_clock->outsideomp_critical.loadValues(uc->values[2]);
+  return uc->values;
 }
 
 // completion callback function for wild-card recv
@@ -57,7 +45,7 @@ void completePBWC(RequestData *uc, MPI_Status *status) {
   assert(uc->comm->getDupComm() != MPI_COMM_NULL);
   if (uc->remote == MPI_ANY_SOURCE)
     uc->remote = status->MPI_SOURCE;
-  PMPI_Recv(uc->uc_double, 1, ipcData::ipcMpiType, status->MPI_SOURCE,
+  PMPI_Recv(uc->values, NUM_UC_VALUES, ipcData::ipcMpiType, status->MPI_SOURCE,
             status->MPI_TAG, uc->comm->getDupComm(), MPI_STATUS_IGNORE);
   MpiHappensAfter(uc, uc->remote);
 }
@@ -183,20 +171,18 @@ int MPI_Finalize(void) {
   mpiTimer mt{false, __func__};
   if (critical_ompt_finalize_tool)
     critical_ompt_finalize_tool();
-  assert(thread_local_clock->stopped_clock == true);
-  assert(thread_local_clock->stopped_mpi_clock == true);
+  thread_local_clock->assertUCStopped(true);
+  thread_local_clock->assertMpiStopped(true);
   ipcData max_uc;
   loadThreadTimers(max_uc, REF_RANK);
   max_uc.Allreduce(cf.findData(MPI_COMM_WORLD));
-  thread_local_clock->useful_computation_critical = max_uc.uc_double[0];
-  thread_local_clock->outsidempi_critical = max_uc.uc_double[1];
-  double offset = 0;
-#ifdef DO_OFFSET
-  if (REF_RANK != -1)
-    offset = timeOffsets[REF_RANK];
-#endif
-  thread_local_clock->outsideomp_critical = max_uc.uc_double[2] - offset;
-  thread_local_clock->outsideomp_critical_nooffset = max_uc.uc_double[3];
+  thread_local_clock->useful_computation_critical.maxUpdate(
+      BaseMetric{max_uc.values[0]});
+  thread_local_clock->outsidempi_critical.maxUpdate(
+      BaseMetric{max_uc.values[1]});
+  thread_local_clock->outsideomp_critical.maxUpdate(
+      BaseMetric{max_uc.values[2]});
+
   finishMeasurement();
   analysis_flags->running = false;
   ipcData::finiIpcData();

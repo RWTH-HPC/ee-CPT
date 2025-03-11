@@ -1,3 +1,4 @@
+#include "ipc-data.h"
 #ifndef MPI_CRITICAL_H
 #define MPI_CRITICAL_H 1
 
@@ -9,8 +10,8 @@
 
 void MpiHappensAfter(ipcData *uc, int remote = 0);
 void MpiHappensAfter(ipcData &uc, int remote = 0);
-double *loadThreadTimers(ipcData *uc, int remote = -1);
-double *loadThreadTimers(ipcData &uc, int remote = -1);
+ipcMetric *loadThreadTimers(ipcData *uc, int remote = -1);
+ipcMetric *loadThreadTimers(ipcData &uc, int remote = -1);
 
 void completePBWC(RequestData *uc, MPI_Status *status);
 void completePBHB(RequestData *uc, MPI_Status *status);
@@ -39,7 +40,7 @@ struct mpiTimer {
     } else {
       thread_local_clock->Stop(CLOCK_MPI, loc);
     }
-    assert(thread_local_clock->stopped_mpi_clock == true);
+    thread_local_clock->assertMpiStopped(true);
   }
   ~mpiTimer() { thread_local_clock->Start(CLOCK_MPI, loc); }
 };
@@ -144,6 +145,7 @@ struct mpiIcollAllreducePBImpl {
     rank = cData->getRank();
     send_req = request;
     rData = rf.newData();
+    loadThreadTimers(rData, REF_RANK);
     rData->IAllreduce(cData, rData->pb_reqs);
   }
   ~mpiIcollAllreducePBImpl() {
@@ -191,6 +193,7 @@ struct mpiCollAllreducePBImpl {
 #endif
     auto cData = cf.findData(comm);
     rank = cData->getRank();
+    loadThreadTimers(rData, REF_RANK);
     rData.IAllreduce(cData, rData.pb_reqs);
   }
   ~mpiCollAllreducePBImpl() {
@@ -219,6 +222,7 @@ struct mpiIcollReducePBImpl {
     rank = cData->getRank();
     send_req = request;
     rData = rf.newData();
+    loadThreadTimers(rData, REF_RANK);
     rData->IReduce(root, cData, rData->pb_reqs);
     if (root == rank) {
       rData->setCompletionCallback(completePBHB);
@@ -275,6 +279,7 @@ struct mpiCollReducePBImpl {
 #endif
     auto cData = cf.findData(comm);
     rank = cData->getRank();
+    loadThreadTimers(rData, REF_RANK);
     rData.IReduce(root, cData, rData.pb_reqs);
   }
   ~mpiCollReducePBImpl() {
@@ -318,7 +323,7 @@ typedef mpiCollBcastInitPBImpl mpiCollBcastInitPB;
 #endif
 
 struct mpiIsendPB {
-  double *uc;
+  ipcMetric *uc;
   RequestData *rData;
   MPI_Request *send_req;
   int dest;
@@ -337,8 +342,8 @@ struct mpiIsendPB {
     rank = cData->getRank();
     send_req = request;
     uc = loadThreadTimers(rData);
-    PMPI_Isend(uc, 1, ipcData::ipcMpiType, dest, tag, cData->getDupComm(),
-               rData->pb_reqs);
+    PMPI_Isend(uc, NUM_UC_VALUES, ipcData::ipcMpiType, dest, tag,
+               cData->getDupComm(), rData->pb_reqs);
   }
   ~mpiIsendPB() {
 #if OnlyActivePB
@@ -354,7 +359,7 @@ struct mpiIsendPB {
 };
 
 struct mpiSendInitPB {
-  double *uc;
+  ipcMetric *uc;
   RequestData *rData;
   MPI_Request *send_req;
   int dest;
@@ -374,8 +379,8 @@ struct mpiSendInitPB {
     rData = rf.newData();
     rData->setStartCallback(startPersPBHB);
     rData->setCompletionCallback(completePersPBnoHB);
-    PMPI_Send_init(uc, 1, ipcData::ipcMpiType, dest, tag, cData->getDupComm(),
-                   rData->pb_reqs);
+    PMPI_Send_init(uc, NUM_UC_VALUES, ipcData::ipcMpiType, dest, tag,
+                   cData->getDupComm(), rData->pb_reqs);
   }
   ~mpiSendInitPB() {
 #if OnlyActivePB
@@ -390,7 +395,7 @@ struct mpiSendInitPB {
 };
 
 struct mpiSendPB {
-  double *uc;
+  ipcMetric *uc;
   RequestData rData{};
   int dest;
   int rank;
@@ -405,8 +410,8 @@ struct mpiSendPB {
     auto cData = cf.findData(comm);
     rank = cData->getRank();
     uc = loadThreadTimers(rData);
-    PMPI_Isend(uc, 1, ipcData::ipcMpiType, dest, tag, cData->getDupComm(),
-               rData.pb_reqs);
+    PMPI_Isend(uc, NUM_UC_VALUES, ipcData::ipcMpiType, dest, tag,
+               cData->getDupComm(), rData.pb_reqs);
   }
   ~mpiSendPB() {
 #if OnlyActivePB
@@ -420,14 +425,13 @@ struct mpiSendPB {
 };
 
 struct mpiRecvPB {
-  double *uc;
+  ipcMetric *uc;
   RequestData rData;
   CommData *cData;
   MPI_Status tStatus;
   MPI_Status *pStatus;
   int src;
   int tag;
-  MPI_Comm dComm;
   int rank;
 
   mpiRecvPB(int src, int tag, MPI_Comm comm, MPI_Status **status)
@@ -440,10 +444,10 @@ struct mpiRecvPB {
       return;
     cData = cf.findData(comm);
     rank = cData->getRank();
-    uc = rData.uc_double;
+    uc = rData.values;
     if (src != MPI_ANY_SOURCE && tag != MPI_ANY_TAG) {
-      PMPI_Irecv(uc, 1, ipcData::ipcMpiType, src, tag, cData->getDupComm(),
-                 rData.pb_reqs);
+      PMPI_Irecv(uc, NUM_UC_VALUES, ipcData::ipcMpiType, src, tag,
+                 cData->getDupComm(), rData.pb_reqs);
     } else {
       if (*status == MPI_STATUS_IGNORE) {
         pStatus = *status = &tStatus;
@@ -460,7 +464,8 @@ struct mpiRecvPB {
     if (src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) {
       src = pStatus->MPI_SOURCE;
       tag = pStatus->MPI_TAG;
-      PMPI_Recv(uc, 1, ipcData::ipcMpiType, src, tag, dComm, MPI_STATUS_IGNORE);
+      PMPI_Recv(uc, NUM_UC_VALUES, ipcData::ipcMpiType, src, tag,
+                cData->getDupComm(), MPI_STATUS_IGNORE);
     } else {
       PMPI_Waitall(2, rData.pb_reqs, MPI_STATUSES_IGNORE);
     }
@@ -469,7 +474,7 @@ struct mpiRecvPB {
 };
 
 struct mpiIrecvPB {
-  double *uc;
+  ipcMetric *uc;
   RequestData *rData;
   CommData *cData;
   MPI_Request *send_req;
@@ -489,10 +494,10 @@ struct mpiIrecvPB {
     cData = cf.findData(comm);
     rank = cData->getRank();
     send_req = request;
-    uc = rData->uc_double;
+    uc = rData->values;
     if (src != MPI_ANY_SOURCE && tag != MPI_ANY_TAG) {
-      PMPI_Irecv(uc, 1, ipcData::ipcMpiType, src, tag, cData->getDupComm(),
-                 rData->pb_reqs);
+      PMPI_Irecv(uc, NUM_UC_VALUES, ipcData::ipcMpiType, src, tag,
+                 cData->getDupComm(), rData->pb_reqs);
     }
   }
   ~mpiIrecvPB() {
@@ -514,7 +519,7 @@ struct mpiIrecvPB {
 };
 
 struct mpiRecvInitPB {
-  double *uc;
+  ipcMetric *uc;
   RequestData *rData;
   CommData *cData;
   MPI_Request *send_req;
@@ -534,14 +539,14 @@ struct mpiRecvInitPB {
     cData = cf.findData(comm);
     rank = cData->getRank();
     send_req = request;
-    uc = rData->uc_double;
+    uc = rData->values;
     if (src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) {
       rData->setCompletionCallback(completePBWC);
     } else {
       rData->setStartCallback(startPersPBnoHB);
       rData->setCompletionCallback(completePersPBHB);
-      PMPI_Recv_init(uc, 1, ipcData::ipcMpiType, src, tag, cData->getDupComm(),
-                     rData->pb_reqs);
+      PMPI_Recv_init(uc, NUM_UC_VALUES, ipcData::ipcMpiType, src, tag,
+                     cData->getDupComm(), rData->pb_reqs);
     }
     if (src != MPI_ANY_SOURCE && tag != MPI_ANY_TAG) {
     }

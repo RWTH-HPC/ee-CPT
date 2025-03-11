@@ -31,6 +31,8 @@
 
 #include <omp-tools.h>
 
+#include "ipc-data.h"
+
 //Likwid
 #ifdef LIKWID
 #include "likwid.h"
@@ -38,6 +40,11 @@
 #endif 
 
 //#define DEBUG_CLOCKS 1
+#ifdef DEBUG_CLOCKS
+#define BUILD_DEBUG_CLOCKS(c) c
+#else
+#define BUILD_DEBUG_CLOCKS(c)
+#endif
 
 #define ANALYSIS_FLAGS "OTFCPT_OPTIONS"
 
@@ -46,20 +53,11 @@ extern bool useMpi;
 extern double localTimeOffset;
 
 double getTime();
-double getStartTimeNoOffset(double time);
-double getStopTimeNoOffset(double time);
-
-struct THREAD_CLOCK;
-extern thread_local THREAD_CLOCK *thread_local_clock;
-extern ompt_finalize_tool_t critical_ompt_finalize_tool;
 
 class AnalysisFlags {
 public:
-#if (LLVM_VERSION) >= 40
-  int flush_shadow{0};
-#endif
   int print_max_rss{0};
-  int verbose{1};
+  int verbose{0};
   int enabled{1};
   int stopped{0};
   bool running{false};
@@ -79,10 +77,6 @@ public:
 
       for (std::vector<std::string>::iterator it = tokens.begin();
            it != tokens.end(); ++it) {
-#if (LLVM_VERSION) >= 40
-        if (sscanf(it->c_str(), "flush_shadow=%d", &flush_shadow))
-          continue;
-#endif
         if (sscanf(it->c_str(), "print_max_rss=%d", &print_max_rss))
           continue;
         if (sscanf(it->c_str(), "verbose=%d", &verbose))
@@ -97,7 +91,7 @@ public:
           continue;
         if (sscanf(it->c_str(), "ignore_serial=%d", &ignore_serial))
           continue;
-        std::cerr << "Illegal values for ANALYSIS_OPTIONS variable: " << token
+        std::cerr << "Illegal values for " ANALYSIS_FLAGS " variable: " << token
                   << std::endl;
       }
     }
@@ -117,45 +111,146 @@ static void update_maximum(std::atomic<T> &maximum_value,
 
 template <typename value_type>
 value_type atomic_add(std::atomic<value_type> &operand,
-                      value_type value_to_add) {
-  value_type old = operand.load(std::memory_order_consume);
-  value_type desired = old + value_to_add;
-  while (!operand.compare_exchange_weak(old, desired, std::memory_order_release,
-                                        std::memory_order_consume))
-    desired = old + value_to_add;
+                      value_type value_to_add);
 
-  return desired;
+template <>
+double atomic_add<double>(std::atomic<double> &operand, double value_to_add);
+
+template <typename value_type>
+value_type atomic_add(std::atomic<value_type> &operand,
+                      value_type value_to_add) {
+  return operand += value_to_add;
 }
 
-struct SYNC_CLOCK {
-  std::atomic<double> useful_computation_thread{0};
-  std::atomic<double> useful_computation_proc{0};
-  std::atomic<double> useful_computation_critical{0};
-  std::atomic<double> outsidempi_proc{-1e50};
-  std::atomic<double> outsidempi_thread{-1e50};
-  std::atomic<double> outsidempi_critical{-1e50};
-  std::atomic<double> outsideomp_thread{0};
-  std::atomic<double> outsideomp_proc{0};
-  std::atomic<double> outsideomp_critical{0};
-  std::atomic<double> outsideomp_critical_nooffset{0};
-  SYNC_CLOCK(double _useful_computation)
-      : useful_computation_critical(_useful_computation) {}
-  SYNC_CLOCK(double _useful_computation, double _mpi_start_time)
+class TimeMetric {
+protected:
+  std::atomic<double> value{0};
+  bool stopped{true};
+
+public:
+  void maxUpdate(const TimeMetric &other) {
+    update_maximum(value, other.value.load());
+  }
+  void Start(const TimeMetric &ref) {
+    assert(stopped);
+    assert(value >= 0 && value < 1000000);
+    stopped = false;
+    atomic_add(value, -ref.value.load());
+  }
+  void Stop(const TimeMetric &ref) {
+    assert(!stopped);
+    assert(value < 0);
+    stopped = true;
+    atomic_add(value, ref.value.load());
+  }
+  void Reset(double t = 0) {
+    value = t;
+    stopped = true;
+  }
+  TimeMetric(double t) : value(t), stopped(t >= 0) {}
+  TimeMetric() {}
+  TimeMetric(int index, const double *values) : value(values[index]) {}
+  TimeMetric(int index, const depMetric *values)
+      : value(values[index].fvalues[0]) {}
+  void loadValues(double &values) { values = value; }
+  void loadValues(depMetric &values) { values.fvalues[0] = value; }
+  double getTime() { return value.load(); }
+  bool isStopped() { return stopped; }
+};
+
+class DependentMetric {
+protected:
+  double refValue{0};   // time?
+  uint64_t depValue{0}; // energy?
+  std::mutex dmMutex{};
+  bool stopped{true};
+
+public:
+  void maxUpdate(const DependentMetric &other) {
+    std::unique_lock<std::mutex> lock(dmMutex);
+    if (refValue < other.refValue) {
+      refValue = other.refValue;
+      depValue = other.depValue;
+    }
+  }
+  void Start(const DependentMetric &ref) {
+    assert(stopped);
+    assert(refValue >= 0 && refValue < 1000000);
+    stopped = false;
+    refValue -= ref.refValue;
+    depValue -= ref.depValue;
+  }
+  void Stop(const DependentMetric &ref) {
+    assert(!stopped);
+    assert(refValue < 0);
+    stopped = true;
+    refValue += ref.refValue;
+    depValue += ref.depValue;
+  }
+  void Reset(double t = 0) {
+    refValue = t;
+    depValue = 0;
+    stopped = true;
+  }
+  DependentMetric(double t) : refValue(t), stopped(t >= 0) {}
+  DependentMetric() {}
+  DependentMetric(const depMetric &values)
+      : refValue(values.fvalues[0]), depValue(values.ivalues[0]) {}
+  void loadValues(depMetric &values) {
+    values.fvalues[0] = refValue;
+    values.ivalues[0] = depValue;
+  }
+  double getTime() { return refValue; }
+  bool isStopped() { return stopped; }
+};
+
+#if NUM_UC_INT64 > 0
+using BaseMetric = DependentMetric;
+#else
+using BaseMetric = TimeMetric;
+#endif
+
+template <class T> struct syncClock;
+using SYNC_CLOCK = syncClock<BaseMetric>;
+
+template <class T> struct threadClock;
+using THREAD_CLOCK = threadClock<BaseMetric>;
+
+extern thread_local THREAD_CLOCK *thread_local_clock;
+extern ompt_finalize_tool_t critical_ompt_finalize_tool;
+
+template <class T> struct syncClock {
+  T useful_computation_thread{};
+  T useful_computation_proc{};
+  T useful_computation_critical{};
+  T outsidempi_proc{-1e50};
+  T outsidempi_thread{-1e50};
+  T outsidempi_critical{-1e50};
+  T outsideomp_thread{};
+  T outsideomp_proc{};
+  T outsideomp_critical{};
+  syncClock(double _useful_computation)
       : useful_computation_critical(_useful_computation),
+        useful_computation_proc(_useful_computation),
+        useful_computation_thread(_useful_computation) {}
+  syncClock(double _useful_computation, double _mpi_start_time)
+      : useful_computation_critical(_useful_computation),
+        useful_computation_proc(_useful_computation),
+        useful_computation_thread(_useful_computation),
         outsidempi_proc(_mpi_start_time), outsidempi_thread(_mpi_start_time),
         outsidempi_critical(_mpi_start_time) {}
-  SYNC_CLOCK() {}
+  syncClock() {}
   void OmpHBefore();
   void OmpHAfter();
   void Print(const char *prefix1, const char *prefix2 = "") {
     printf("%s %s: ucp=%lf, uct=%lf, ucc=%lf, omp=%lf, omt=%lf, omc=%lf, "
-           "oop=%lf, oot=%lf, ooc=%lf, oocno=%lf\n",
-           prefix1, prefix2, useful_computation_proc.load(),
-           useful_computation_thread.load(), useful_computation_critical.load(),
-           outsidempi_proc.load(), outsidempi_thread.load(),
-           outsidempi_critical.load(), outsideomp_proc.load(),
-           outsideomp_thread.load(), outsideomp_critical.load(),
-           outsideomp_critical_nooffset.load());
+           "oop=%lf, oot=%lf, ooc=%lf\n",
+           prefix1, prefix2, useful_computation_proc.getTime(),
+           useful_computation_thread.getTime(),
+           useful_computation_critical.getTime(), outsidempi_proc.getTime(),
+           outsidempi_thread.getTime(), outsidempi_critical.getTime(),
+           outsideomp_proc.getTime(), outsideomp_thread.getTime(),
+           outsideomp_critical.getTime());
   }
 };
 
@@ -183,21 +278,39 @@ struct MPI_COUNTS {
   }
 };
 
-struct THREAD_CLOCK : public SYNC_CLOCK, MPI_COUNTS {
+template <class T> struct threadClock : public syncClock<T>, MPI_COUNTS {
   int thread_id{-1};
   bool openmp_thread{false};
   bool stopped_clock{true};
-  //  bool stopped_mpi_clock{false};
   bool stopped_mpi_clock{true};
   bool stopped_omp_clock{true};
 
-  THREAD_CLOCK(int threadid, double _useful_computation,
-               bool _openmp_thread = false)
-      : SYNC_CLOCK(_useful_computation,
-                   (!analysis_flags->running) ? 0 : -getTime()),
+  void assertUCStopped(bool stopped = true) {
+    assert(stopped_clock == stopped);
+    assert(this->useful_computation_thread.isStopped() == stopped);
+    assert(this->useful_computation_proc.isStopped() == stopped);
+    assert(this->useful_computation_critical.isStopped() == stopped);
+  }
+  void assertMpiStopped(bool stopped = true) {
+    assert(stopped_mpi_clock == stopped);
+    assert(this->outsidempi_proc.isStopped() == stopped);
+    assert(this->outsidempi_thread.isStopped() == stopped);
+    assert(this->outsidempi_critical.isStopped() == stopped);
+  }
+  void assertOmpStopped(bool stopped = true) {
+    assert(stopped_omp_clock == stopped);
+    assert(this->outsideomp_thread.isStopped() == stopped);
+    assert(this->outsideomp_proc.isStopped() == stopped);
+    assert(this->outsideomp_critical.isStopped() == stopped);
+  }
+
+  threadClock(int threadid, double _useful_computation,
+              bool _openmp_thread = false)
+      : syncClock<T>(_useful_computation,
+                     (!analysis_flags->running) ? 0 : -getTime()),
         thread_id(threadid), openmp_thread(_openmp_thread),
         stopped_mpi_clock(!analysis_flags->running) {}
-  THREAD_CLOCK() {}
+  threadClock() {}
 
   void Stop(ClockContext cc = CLOCK_OMP, const char *loc = NULL) {
     if (cc != CLOCK_OMP_ONLY && !analysis_flags->running)
@@ -206,117 +319,92 @@ struct THREAD_CLOCK : public SYNC_CLOCK, MPI_COUNTS {
   }
 
   void Stop(double time, ClockContext cc = CLOCK_OMP, const char *loc = NULL) {
-
+    T ref{time};
     assert(loc);
 #if DEBUG_CLOCKS
-    Print("Stopping at ", loc);
+    this->Print("Stopping at ", loc);
 #endif
-#ifdef LIKWID
-	int cpuid = 0; 
-	int likwid_init = topology_init();
-	if (likwid_init > 0) {
-		printf("topology_init error");
-	}
-	int rapl_available = power_init(cpuid);	
-	if (rapl_available) {
-		uint64_t tmpPKG = 0x0ULL;
-		uint64_t tmpPP0 = 0x0ULL;
-		uint64_t tmpPP1 = 0x0ULL;
-		uint64_t tmpDRAM = 0x0ULL;
-		PowerInfo* power_info = get_powerInfo();
-		int power = 0;
-		printf("\n\n--------LIKWID Power Read:--------\n");
-		power = power_read(cpuid, 0x611, (uint32_t*)&tmpPKG);
-		printf("MSR_PKG_ENERGY_STATUS   :%" PRIu64 "\n", &tmpPKG);
-		power = power_read(cpuid, 0x639, (uint32_t*)&tmpPP0);
-		printf("MSR_PP0_ENERGY_STATUS   :%" PRIu64 "\n", &tmpPP0);
-		power = power_read(cpuid, 0x641, (uint32_t*)&tmpPP1);
-		printf("MSR_PP1_ENERGY_STATUS   :%" PRIu64 "\n", &tmpPP1);
-		power = power_read(cpuid, 0x619, (uint32_t*)&tmpDRAM);
-		printf("MSR_DRAM_ENERGY_STATUS  :%" PRIu64 "\n", &tmpDRAM);
-		printf("----------------------------------\n");
-	} else {
-		printf("RAPL is not available\n");
-	}
-#endif 
     if (cc != CLOCK_OMP_ONLY) {
       if (!analysis_flags->running)
         return;
       if (cc != CLOCK_MPI_ONLY) {
-        assert(!openmp_thread || stopped_clock == false);
+        if (openmp_thread)
+          assertUCStopped(false);
         stopped_clock = true;
-        atomic_add(useful_computation_critical, time);
-        atomic_add(useful_computation_thread, time);
-        atomic_add(useful_computation_proc, time);
+        this->useful_computation_critical.Stop(ref);
+        this->useful_computation_thread.Stop(ref);
+        this->useful_computation_proc.Stop(ref);
       }
       if (cc != CLOCK_OMP) {
-        assert(stopped_mpi_clock == false);
+        assertMpiStopped(false);
         stopped_mpi_clock = true;
-        atomic_add(outsidempi_proc, time);
-        atomic_add(outsidempi_critical, time);
-        atomic_add(outsidempi_thread, time);
+        this->outsidempi_proc.Stop(ref);
+        this->outsidempi_critical.Stop(ref);
+        this->outsidempi_thread.Stop(ref);
       }
     }
     if (cc != CLOCK_MPI && cc != CLOCK_MPI_ONLY) {
-      assert(!openmp_thread || stopped_omp_clock == false);
+      if (openmp_thread)
+        assertOmpStopped(false);
       stopped_omp_clock = true;
-      atomic_add(outsideomp_thread, time);
-      atomic_add(outsideomp_critical, time);
-      atomic_add(outsideomp_critical_nooffset, getStopTimeNoOffset(time));
-      atomic_add(outsideomp_proc, time);
+      this->outsideomp_thread.Stop(ref);
+      this->outsideomp_critical.Stop(ref);
+      this->outsideomp_proc.Stop(ref);
     }
 #if DEBUG_CLOCKS
-    Print("Stopped at ", loc);
+    this->Print("Stopped at ", loc);
 #endif
   }
 
   void Start(ClockContext cc = CLOCK_OMP, const char *loc = NULL) {
     if (!analysis_flags->running)
       return;
-    Start(-getTime(), cc, loc);
+    Start(getTime(), cc, loc);
   }
 
   void Start(double time, ClockContext cc = CLOCK_OMP, const char *loc = NULL) {
+    T ref{time};
 
     assert(loc);
 #if DEBUG_CLOCKS
-    Print("Starting at ", loc);
+    this->Print("Starting at ", loc);
 #endif
     if (cc != CLOCK_OMP_ONLY) {
       if (!analysis_flags->running)
         return;
       if (cc != CLOCK_MPI_ONLY) {
-        assert(!openmp_thread || stopped_clock == true);
+        if (openmp_thread)
+          assertUCStopped(true);
         stopped_clock = false;
-        atomic_add(useful_computation_critical, time);
-        atomic_add(useful_computation_thread, time);
-        atomic_add(useful_computation_proc, time);
+        this->useful_computation_critical.Start(ref);
+        this->useful_computation_thread.Start(ref);
+        this->useful_computation_proc.Start(ref);
       }
       if (cc != CLOCK_OMP) {
-        assert(stopped_mpi_clock == true);
+        assertMpiStopped(true);
         stopped_mpi_clock = false;
-        atomic_add(outsidempi_proc, time);
-        atomic_add(outsidempi_critical, time);
-        atomic_add(outsidempi_thread, time);
+        this->outsidempi_proc.Start(ref);
+        this->outsidempi_critical.Start(ref);
+        this->outsidempi_thread.Start(ref);
       }
     }
     if (cc != CLOCK_MPI && cc != CLOCK_MPI_ONLY) {
-      assert(!openmp_thread || stopped_omp_clock == true);
+      if (openmp_thread)
+        assertOmpStopped(true);
       stopped_omp_clock = false;
-      atomic_add(outsideomp_thread, time);
-      atomic_add(outsideomp_critical, time);
-      atomic_add(outsideomp_critical_nooffset, getStartTimeNoOffset(time));
-      atomic_add(outsideomp_proc, time);
+      this->outsideomp_thread.Start(ref);
+      this->outsideomp_critical.Start(ref);
+      this->outsideomp_proc.Start(ref);
     }
 #if DEBUG_CLOCKS
-    Print("Started at ", loc);
+    this->Print("Started at ", loc);
 #endif
   }
 };
 
 typedef SYNC_CLOCK ompt_tsan_clockid;
 extern thread_local THREAD_CLOCK *thread_local_clock;
-extern std::vector<THREAD_CLOCK *> thread_clocks;
+extern std::vector<THREAD_CLOCK *> *thread_clocks;
 extern double startProgrammTime;
 extern double crit_path_useful_time;
 
@@ -341,5 +429,37 @@ void startMeasurement(double time = getTime());
 void stopMeasurement(double time = getTime());
 
 void finishMeasurement();
+
+template <class T> void syncClock<T>::OmpHBefore() {
+  if (!analysis_flags->running)
+    return;
+  thread_local_clock->assertUCStopped(true);
+  thread_local_clock->assertOmpStopped(true);
+  thread_local_clock->assertMpiStopped(false);
+  useful_computation_critical.maxUpdate(
+      thread_local_clock->useful_computation_critical);
+  useful_computation_proc.maxUpdate(
+      thread_local_clock->useful_computation_proc);
+  outsidempi_critical.maxUpdate(thread_local_clock->outsidempi_critical);
+  outsideomp_critical.maxUpdate(thread_local_clock->outsideomp_critical);
+  outsideomp_proc.maxUpdate(thread_local_clock->outsideomp_proc);
+  outsidempi_proc.maxUpdate(thread_local_clock->outsidempi_proc);
+}
+
+template <class T> void syncClock<T>::OmpHAfter() {
+  if (!analysis_flags->running)
+    return;
+  thread_local_clock->assertUCStopped(true);
+  thread_local_clock->assertOmpStopped(true);
+  thread_local_clock->assertMpiStopped(false);
+  thread_local_clock->useful_computation_critical.maxUpdate(
+      useful_computation_critical);
+  thread_local_clock->useful_computation_proc.maxUpdate(
+      useful_computation_proc);
+  thread_local_clock->outsidempi_critical.maxUpdate(outsidempi_critical);
+  thread_local_clock->outsideomp_critical.maxUpdate(outsideomp_critical);
+  thread_local_clock->outsideomp_proc.maxUpdate(outsideomp_proc);
+  thread_local_clock->outsidempi_proc.maxUpdate(outsidempi_proc);
+}
 
 #endif

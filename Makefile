@@ -1,20 +1,23 @@
-LIKWID_ROOT=/cvmfs/software.hpc.rwth.de/Linux/RH8/x86_64/intel/skylake_avx512/software/likwid/5.2.2-GCC-11.3.0
+LIKWID_ROOT=/cvmfs/software.hpc.rwth.de/Linux/RH8/x86_64/intel/sapphirerapids/software/likwid/5.4.0-GCCcore-11.3.0
 
-CXXFLAGS=-gdwarf-4 -fopenmp -O3 -std=c++17 -I$(LIKWID_ROOT)/include -DUSE_MPI -DDEBUG_CLOCKS -DLIKWID -fPIC -I$(PWD)
+CXXFLAGS=-gdwarf-4 -qopenmp -O3 -std=c++17 -I$(LIKWID_ROOT)/include -DUSE_MPI -DDEBUG_CLOCKS -DLIKWID -fPIC -I$(PWD)
+## CXXFLAGS=-gdwarf-4 -qopenmp -O3 -std=c++17 -I$(LIKWID_ROOT)/include -DUSE_MPI -DDEBUG_CLOCKS -fPIC -I$(PWD)
+## CXXFLAGS=-gdwarf-4 -qopenmp -O3 -std=c++17 -I$(LIKWID_ROOT)/include -DUSE_MPI -fPIC -I$(PWD)
 LDFLAGS= -L$(LIKWID_ROOT)/lib -llikwid -lm
-MPI?=openmpi
-CXX=time mpicxx
+MPI?=impi
+CXX=time mpiicpc
 WRAP?=external/wrap/wrap.py
-MPICXX?=time mpicxx.$(MPI)
-MPICC?=mpicc.$(MPI)
-MPIRUN?=mpiexec
+MPICXX=time mpiicpc
+MPICC=mpiicc
+MPIRUN?=mpirun.$(MPI)
 
-LLVM=$(dirname $(dirname $(which $MPICC)))
-OPENMP_LIBRARY=-L$LLVM/lib/ -Wl,--rpath,$LLVM/lib/
+ifeq ($(MPI), mpich)
+CXXFLAGS+= -DHAVE_COUNT -DHAVE_SESSION -DHAVE_PCOLL
+endif
 
 lib: libEECPT.$(MPI).so
 
-TOOL-OBJS = tracking.$(MPI).o completion-wrappers.$(MPI).o gen-nb-wrappers.$(MPI).$(MPI).o gen-wrappers.$(MPI).$(MPI).o critical-core.$(MPI).o mpi-critical.$(MPI).o ompt-critical.$(MPI).o
+TOOL-OBJS = tracking.$(MPI).o completion-wrappers.$(MPI).o gen-nb-wrappers.$(MPI).$(MPI).o gen-wrappers.$(MPI).$(MPI).o man-wrappers.$(MPI).o critical-core.$(MPI).o mpi-critical.$(MPI).o ompt-critical.$(MPI).o
 
 %.$(MPI).cpp: %.w
 	$(WRAP) -s -n -c $(MPICC) $< -o $@

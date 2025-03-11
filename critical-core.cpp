@@ -13,7 +13,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include <inttypes.h>
 #include "criticalPath.h"
 
 #ifdef USE_MPI
@@ -23,6 +22,7 @@
 //Likwid
 #ifdef LIKWID
 #include "likwid.h"
+#include "likwidHandler.h"
 #endif
 
 double localTimeOffset{0};
@@ -31,9 +31,6 @@ double getTime() {
   clock_gettime(CLOCK_REALTIME, &curr);
   return curr.tv_sec + curr.tv_nsec * 1e-9 - localTimeOffset;
 }
-
-double getStopTimeNoOffset(double time) { return time + localTimeOffset; }
-double getStartTimeNoOffset(double time) { return time - localTimeOffset; }
 
 int myProcId = 0;
 bool useMpi = false;
@@ -52,31 +49,31 @@ double totalProgrammTime = 0;
 double startProgrammTime = getTime(), endProgrammTime;
 double crit_path_useful_time = 0;
 
-std::vector<THREAD_CLOCK *> thread_clocks{};
+std::vector<THREAD_CLOCK *> *thread_clocks = nullptr;
 thread_local THREAD_CLOCK *thread_local_clock = nullptr;
 
 void resetMpiClock(THREAD_CLOCK *thread_clock) {
   if (!analysis_flags->running) {
     thread_clock->stopped_mpi_clock = true;
-    thread_clock->outsidempi_proc = 0;
-    thread_clock->outsidempi_critical = 0;
-    thread_clock->outsidempi_thread = 0;
+    thread_clock->outsidempi_proc.Reset();
+    thread_clock->outsidempi_critical.Reset();
+    thread_clock->outsidempi_thread.Reset();
   } else if (!thread_clock->openmp_thread) {
     thread_clock->stopped_mpi_clock = true;
     thread_clock->stopped_clock = true;
     thread_clock->stopped_omp_clock = false;
     OmpClockReset(thread_clock);
   } else {
-    assert(thread_clock->stopped_mpi_clock == false);
+    thread_clock->assertMpiStopped(false);
     thread_clock->stopped_mpi_clock = true;
-    thread_clock->outsidempi_proc = 0;
-    thread_clock->outsidempi_critical = 0;
-    thread_clock->outsidempi_thread = 0;
+    thread_clock->outsidempi_proc.Reset();
+    thread_clock->outsidempi_critical.Reset();
+    thread_clock->outsidempi_thread.Reset();
     if (thread_clock->stopped_clock == false) {
       thread_clock->stopped_clock = true;
-      thread_clock->useful_computation_proc = 0;
-      thread_clock->useful_computation_critical = 0;
-      thread_clock->useful_computation_thread = 0;
+      thread_clock->useful_computation_proc.Reset();
+      thread_clock->useful_computation_critical.Reset();
+      thread_clock->useful_computation_thread.Reset();
     }
     if (thread_local_clock->stopped_omp_clock == true)
       thread_local_clock->Start(CLOCK_OMP_ONLY, __func__);
@@ -92,6 +89,17 @@ void startMeasurement(double time) {
 
 void stopMeasurement(double time) { endProgrammTime = time; }
 
+template <>
+double atomic_add<double>(std::atomic<double> &operand, double value_to_add) {
+  double old = operand.load(std::memory_order_consume);
+  double desired = old + value_to_add;
+  while (!operand.compare_exchange_weak(old, desired, std::memory_order_release,
+                                        std::memory_order_consume))
+    desired = old + value_to_add;
+
+  return desired;
+}
+
 #define NUM_SHARED_METRICS 7
 
 std::string colorize(std::string text) {
@@ -103,7 +111,9 @@ std::string colorize(std::string text) {
 void finishMeasurement() {
   int number_of_procs = 1;
   int total_threads = 0;
-  int num_threads = thread_clocks.size();
+  int num_threads = 0;
+  if (thread_clocks)
+    total_threads = num_threads = thread_clocks->size();
 
   double avgComputation[NUM_SHARED_METRICS] = {0};
   double maxComputation[NUM_SHARED_METRICS] = {0};
@@ -121,11 +131,12 @@ void finishMeasurement() {
   MPI_COUNTS proc_counts, total_counts;
   if (num_threads > 0) {
     for (int i = 0; i < num_threads; i++) {
-      proc_counts.add(*thread_clocks[i]);
-      assert(thread_clocks[i]->stopped_clock == true);
-      assert(thread_clocks[i]->stopped_omp_clock == true);
-      double curr_uc = thread_clocks[i]->useful_computation_thread.load();
-      double curr_oot = thread_clocks[i]->outsideomp_thread.load();
+      auto *tclock = (*thread_clocks)[i];
+      proc_counts.add(*tclock);
+      tclock->assertUCStopped(true);
+      tclock->assertOmpStopped(true);
+      double curr_uc = tclock->useful_computation_thread.getTime();
+      double curr_oot = tclock->outsideomp_thread.getTime();
       if (curr_uc > uc_max[0]) {
         uc_max[0] = curr_uc;
       }
@@ -141,56 +152,59 @@ void finishMeasurement() {
   } else {
     num_threads = 1;
     uc_max[0] = uc_avg[0] =
-        thread_local_clock->useful_computation_thread.load();
-    uc_max[2] = uc_avg[2] = thread_local_clock->outsideomp_thread.load();
+        thread_local_clock->useful_computation_thread.getTime();
+    uc_max[2] = uc_avg[2] = thread_local_clock->outsideomp_thread.getTime();
   }
-  uc_max[1] = uc_avg[1] = thread_local_clock->outsidempi_proc.load();
-  uc_max[3] = uc_avg[3] = thread_local_clock->useful_computation_proc.load();
-  uc_max[4] = uc_avg[4] = thread_local_clock->outsideomp_proc.load();
+  uc_max[1] = uc_avg[1] = thread_local_clock->outsidempi_proc.getTime();
+  uc_max[3] = uc_avg[3] = thread_local_clock->useful_computation_proc.getTime();
+  uc_max[4] = uc_avg[4] = thread_local_clock->outsideomp_proc.getTime();
   uc_max[5] = uc_avg[5] = uc_avg[3] - uc_avg[4];
   uc_avg[5] = uc_avg[5] * num_threads;
   uc_max[6] = uc_max[0];
   uc_avg[6] = uc_max[0] * num_threads;
 
 #ifdef USE_MPI
-  // aggregate all max and avg computations on the master thread
-  PMPI_Reduce(&uc_max, &maxComputation, NUM_SHARED_METRICS, MPI_DOUBLE, MPI_MAX,
-              0, MPI_COMM_WORLD);
-  PMPI_Reduce(&uc_avg, &avgComputation, NUM_SHARED_METRICS, MPI_DOUBLE, MPI_SUM,
-              0, MPI_COMM_WORLD);
-  PMPI_Reduce(&num_threads, &total_threads, 1, MPI_INT, MPI_SUM, 0,
-              MPI_COMM_WORLD);
-  PMPI_Reduce(&proc_counts, &total_counts, sizeof(proc_counts) / sizeof(int),
-              MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD);
-  double localRuntimeReal = totalRuntimeReal;
-  PMPI_Reduce(&localRuntimeReal, &totalRuntimeReal, 1, MPI_DOUBLE, MPI_MAX, 0,
-              MPI_COMM_WORLD);
-  PMPI_Comm_size(MPI_COMM_WORLD, &number_of_procs);
-  avgComputation[1] = avgComputation[1] / number_of_procs;
-  avgComputation[3] = avgComputation[3] / number_of_procs;
-  avgComputation[4] = avgComputation[4] / number_of_procs;
-  avgComputation[0] = avgComputation[0] / total_threads;
-  avgComputation[2] = avgComputation[2] / total_threads;
-  avgComputation[5] = avgComputation[5] / total_threads;
-  avgComputation[6] = avgComputation[6] / total_threads;
-
-#else
-  for (int i = 0; i < NUM_SHARED_METRICS; i++) {
-    maxComputation[i] = uc_max[i];
-    avgComputation[i] = uc_avg[i];
-  }
+  if (useMpi) {
+    // aggregate all max and avg computations on the master thread
+    PMPI_Reduce(&uc_max, &maxComputation, NUM_SHARED_METRICS, MPI_DOUBLE,
+                MPI_MAX, 0, MPI_COMM_WORLD);
+    PMPI_Reduce(&uc_avg, &avgComputation, NUM_SHARED_METRICS, MPI_DOUBLE,
+                MPI_SUM, 0, MPI_COMM_WORLD);
+    PMPI_Reduce(&num_threads, &total_threads, 1, MPI_INT, MPI_SUM, 0,
+                MPI_COMM_WORLD);
+    PMPI_Reduce(&proc_counts, &total_counts, sizeof(proc_counts) / sizeof(int),
+                MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD);
+    double localRuntimeReal = totalRuntimeReal;
+    PMPI_Reduce(&localRuntimeReal, &totalRuntimeReal, 1, MPI_DOUBLE, MPI_MAX, 0,
+                MPI_COMM_WORLD);
+    PMPI_Comm_size(MPI_COMM_WORLD, &number_of_procs);
+    avgComputation[1] = avgComputation[1] / number_of_procs;
+    avgComputation[3] = avgComputation[3] / number_of_procs;
+    avgComputation[4] = avgComputation[4] / number_of_procs;
+    avgComputation[0] = avgComputation[0] / total_threads;
+    avgComputation[2] = avgComputation[2] / total_threads;
+    avgComputation[5] = avgComputation[5] / total_threads;
+    avgComputation[6] = avgComputation[6] / total_threads;
+  } else
 #endif
-
+  {
+    for (int i = 0; i < NUM_SHARED_METRICS; i++) {
+      maxComputation[i] = uc_max[i];
+      avgComputation[i] = uc_avg[i];
+    }
+    avgComputation[0]/=num_threads;
+    avgComputation[2]/=num_threads;
+    avgComputation[5]/=num_threads;
+    avgComputation[6]/=num_threads;
+  }
   if (myProcId == 0) { // display results on master thread
                        // calculate pop metrics
     double totalRuntimeIdeal =
-        thread_local_clock->useful_computation_critical.load();
+        thread_local_clock->useful_computation_critical.getTime();
     double totalOutsideMPIIdeal =
-        thread_local_clock->outsidempi_critical.load();
+        thread_local_clock->outsidempi_critical.getTime();
     double totalOutsideOMPIdeal =
-        thread_local_clock->outsideomp_critical.load();
-    double totalOutsideOMPIdealNoOffset =
-        thread_local_clock->outsideomp_critical_nooffset.load();
+        thread_local_clock->outsideomp_critical.getTime();
 
     avgComputation[5] = avgComputation[5] + totalRuntimeReal;
     maxComputation[5] = maxComputation[5] + totalRuntimeReal;
@@ -204,7 +218,7 @@ void finishMeasurement() {
     double mpiLB = avgComputation[6] / maxComputation[0];
     double ompLB = LB / mpiLB;
 
-    double ompTE = totalOutsideOMPIdealNoOffset / totalRuntimeReal;
+    double ompTE = totalOutsideOMPIdeal / totalRuntimeReal;
     double mpiTE = TE / ompTE;
 
     double mpiSerE = maxComputation[3] / totalRuntimeIdeal;
@@ -284,8 +298,6 @@ void finishMeasurement() {
                        std::to_string(maxComputation[2]) + "\n";
       std::cout << "=> Max crit. Outside OpenMP (in s): " +
                        std::to_string(totalOutsideOMPIdeal) + "\n";
-      std::cout << "=> Max crit. Outside OpenMP w/o offset (in s): " +
-                       std::to_string(totalOutsideOMPIdealNoOffset) + "\n";
       std::cout << "=> Total runtime (in s):         " +
                        std::to_string(totalRuntimeReal) + "\n\n";
     }
@@ -342,48 +354,11 @@ void finishMeasurement() {
         "      OMP Transfer Efficiency:      " + std::to_string(ompTE) + "\n";
     pop_string += colorize("-------------------------------------------\n");
     std::cout << pop_string;
+
+#ifdef LIKWID
+          likwidPowerRead();
+#endif
   }
-}
-
-void SYNC_CLOCK::OmpHBefore() {
-  if (!analysis_flags->running)
-    return;
-  assert(thread_local_clock->stopped_clock == true);
-  assert(thread_local_clock->stopped_omp_clock == true);
-  assert(thread_local_clock->stopped_mpi_clock == false);
-  update_maximum(useful_computation_critical,
-                 thread_local_clock->useful_computation_critical.load());
-  update_maximum(useful_computation_proc,
-                 thread_local_clock->useful_computation_proc.load());
-
-  update_maximum(outsidempi_critical,
-                 thread_local_clock->outsidempi_critical.load());
-  update_maximum(outsideomp_critical,
-                 thread_local_clock->outsideomp_critical.load());
-  update_maximum(outsideomp_critical_nooffset,
-                 thread_local_clock->outsideomp_critical_nooffset.load());
-  update_maximum(outsideomp_proc, thread_local_clock->outsideomp_proc.load());
-  update_maximum(outsidempi_proc, thread_local_clock->outsidempi_proc.load());
-}
-
-void SYNC_CLOCK::OmpHAfter() {
-  if (!analysis_flags->running)
-    return;
-  assert(thread_local_clock->stopped_clock == true);
-  assert(thread_local_clock->stopped_omp_clock == true);
-  assert(thread_local_clock->stopped_mpi_clock == false);
-  update_maximum((thread_local_clock->useful_computation_critical),
-                 useful_computation_critical.load());
-  update_maximum((thread_local_clock->useful_computation_proc),
-                 useful_computation_proc.load());
-  update_maximum((thread_local_clock->outsidempi_critical),
-                 outsidempi_critical.load());
-  update_maximum((thread_local_clock->outsideomp_critical),
-                 outsideomp_critical.load());
-  update_maximum((thread_local_clock->outsideomp_critical_nooffset),
-                 outsideomp_critical_nooffset.load());
-  update_maximum((thread_local_clock->outsideomp_proc), outsideomp_proc.load());
-  update_maximum((thread_local_clock->outsidempi_proc), outsidempi_proc.load());
 }
 
 void OmpClockReset(THREAD_CLOCK *cv) {
@@ -398,16 +373,15 @@ void OmpClockReset(SYNC_CLOCK *cv) {
   if (cv == nullptr)
     std::cout << "NULL" << std::endl;
   else {
-    cv->useful_computation_thread = -1e50;
-    cv->useful_computation_proc = -1e50;
-    cv->useful_computation_critical = -1e50;
-    cv->outsidempi_proc = -1e50;
-    cv->outsidempi_thread = -1e50;
-    cv->outsidempi_critical = -1e50;
-    cv->outsideomp_thread = -1e50;
-    cv->outsideomp_critical = -1e50;
-    cv->outsideomp_critical_nooffset = -1e50;
-    cv->outsideomp_proc = -1e50;
+    cv->useful_computation_thread.Reset(-1e50);
+    cv->useful_computation_proc.Reset(-1e50);
+    cv->useful_computation_critical.Reset(-1e50);
+    cv->outsidempi_proc.Reset(-1e50);
+    cv->outsidempi_thread.Reset(-1e50);
+    cv->outsidempi_critical.Reset(-1e50);
+    cv->outsideomp_thread.Reset(-1e50);
+    cv->outsideomp_critical.Reset(-1e50);
+    cv->outsideomp_proc.Reset(-1e50);
   }
 }
 
@@ -415,38 +389,32 @@ void startTool(bool toolControl, ClockContext cc) {
   if (analysis_flags->stopped && !toolControl)
     return;
   if (!analysis_flags->running) {
-    assert(thread_local_clock->stopped_clock == true);
-    assert(thread_local_clock->stopped_omp_clock == true);
-    assert(thread_local_clock->stopped_mpi_clock == true);
+    thread_local_clock->assertUCStopped(true);
+    thread_local_clock->assertMpiStopped(true);
+    thread_local_clock->assertOmpStopped(true);
 
-    assert(thread_local_clock->useful_computation_thread == 0);
-    assert(thread_local_clock->useful_computation_proc == 0);
-    assert(thread_local_clock->useful_computation_critical == 0);
-    assert(thread_local_clock->outsidempi_proc == 0);
-    assert(thread_local_clock->outsidempi_thread == 0);
-    assert(thread_local_clock->outsidempi_critical == 0);
-    assert(thread_local_clock->outsideomp_thread == 0);
-    assert(thread_local_clock->outsideomp_critical == 0);
-    assert(thread_local_clock->outsideomp_critical_nooffset == 0);
-    assert(thread_local_clock->outsideomp_proc == 0);
+    assert(thread_local_clock->useful_computation_thread.getTime() == 0);
+    assert(thread_local_clock->useful_computation_proc.getTime() == 0);
+    assert(thread_local_clock->useful_computation_critical.getTime() == 0);
+    assert(thread_local_clock->outsidempi_proc.getTime() == 0);
+    assert(thread_local_clock->outsidempi_thread.getTime() == 0);
+    assert(thread_local_clock->outsidempi_critical.getTime() == 0);
+    assert(thread_local_clock->outsideomp_thread.getTime() == 0);
+    assert(thread_local_clock->outsideomp_critical.getTime() == 0);
+    assert(thread_local_clock->outsideomp_proc.getTime() == 0);
 
     if (analysis_flags->verbose)
       printf("starting tool\n");
     double time = getTime();
     analysis_flags->running = true;
     startMeasurement(time);
-    
-    #ifdef LIKWID
-    //likwidPowerRead();
-    #endif
-    
-    thread_local_clock->Start(-time, cc, __func__);
+    thread_local_clock->Start(time, cc, __func__);
   }
 }
 
 void stopTool() {
-	#ifdef LIKWID
-    //likwidPowerRead();
+  #ifdef LIKWID
+//   likwidPowerRead();
   #endif
   if (analysis_flags->running) {
     if (analysis_flags->verbose)
