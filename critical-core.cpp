@@ -19,12 +19,6 @@
 #include <mpi.h>
 #endif
 
-//Likwid
-#ifdef LIKWID
-#include "likwid.h"
-#include "likwidHandler.h"
-#endif
-
 double localTimeOffset{0};
 double getTime() {
   struct timespec curr;
@@ -354,10 +348,6 @@ void finishMeasurement() {
         "      OMP Transfer Efficiency:      " + std::to_string(ompTE) + "\n";
     pop_string += colorize("-------------------------------------------\n");
     std::cout << pop_string;
-
-#ifdef LIKWID
-          likwidPowerRead();
-#endif
   }
 }
 
@@ -413,9 +403,6 @@ void startTool(bool toolControl, ClockContext cc) {
 }
 
 void stopTool() {
-  #ifdef LIKWID
-//   likwidPowerRead();
-  #endif
   if (analysis_flags->running) {
     if (analysis_flags->verbose)
       printf("ending tool\n");

@@ -18,9 +18,8 @@
 #include "omp.h"
 
 #ifdef LIKWID
-#include "likwid.h"
-#endif 
-
+#include "likwidHandler.h"
+#endif
 // Define attribute that indicates that the fall through from the previous
 // case label is intentional and should not be diagnosed by a compiler
 //   Code from libcxx/include/__config
@@ -1044,5 +1043,10 @@ ompt_start_tool(unsigned int omp_version, const char *runtime_version) {
     std::cout << "Tool enabled, collecting critical path." << std::endl;
   if (analysis_flags->verbose && !analysis_flags->stopped)
     std::cout << "Tool enabled, waiting to get started." << std::endl;
+
+#ifdef LIKWID
+    likwidPowerInit();
+    likwidPowerInfo();
+#endif
   return &ompt_start_tool_result;
 }
