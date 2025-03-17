@@ -36,17 +36,15 @@ uint32_t likwidPowerRead(int cpuId) {
     uint64_t tmpDRAM = 0x0ULL;
 
     printf("\n\n--------LIKWID Power Read:--------\n");
-    power = power_read(cpuid, MSR_PKG_ENERGY_STATUS, (uint32_t*)&tmpPKG);
+    power_read(cpuId, MSR_PKG_ENERGY_STATUS, (uint32_t*)&tmpPKG);
     printf("MSR_PKG_ENERGY_STATUS   :%x\n", tmpPKG);
-    power = power_read(cpuid, MSR_PP0_ENERGY_STATUS, (uint32_t*)&tmpPP0);
+    power_read(cpuId, MSR_PP0_ENERGY_STATUS, (uint32_t*)&tmpPP0);
     printf("MSR_PP0_ENERGY_STATUS   :%x\n", tmpPP0);
-    power = power_read(cpuid, MSR_PP1_ENERGY_STATUS, (uint32_t*)&tmpPP1);
+    power_read(cpuId, MSR_PP1_ENERGY_STATUS, (uint32_t*)&tmpPP1);
     printf("MSR_PP1_ENERGY_STATUS   :%x\n", tmpPP1);
-    power = power_read(cpuid, MSR_DRAM_ENERGY_STATUS, (uint32_t*)&tmpDRAM);
+    power_read(cpuId, MSR_DRAM_ENERGY_STATUS, (uint32_t*)&tmpDRAM);
     printf("MSR_DRAM_ENERGY_STATUS  :%x\n", tmpDRAM);
     printf("\n\n----------------------------------\n");
-
-    return data;
 }
 
 uint32_t likwidPowerStart(int cpuId, PowerType domain) {
