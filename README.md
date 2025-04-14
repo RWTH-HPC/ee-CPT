@@ -62,6 +62,7 @@ module load likwid
 	- to think about: strategy to react on the data - instantly/at certain safe points
 
 - [Good to have] benchmarking overhead from libusermetric & NATS
+- Handle cases with long parallel regions (PowerDomain->maxTimeWindow)
 
 ## References 
 

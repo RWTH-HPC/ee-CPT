@@ -13,6 +13,7 @@
 #endif
 
 int is_rapl_available = 0;
+double energy_unit = 0.000061;
 
 void likwidPowerInit() {
     int cpuid = 0;
@@ -29,29 +30,34 @@ void likwidPowerFinalize() {
     power_finalize();
 }
 
-uint32_t likwidPowerRead(int cpuId) {
-    uint64_t tmpPKG = 0x0ULL;
-    uint64_t tmpPP0 = 0x0ULL;
-    uint64_t tmpPP1 = 0x0ULL;
-    uint64_t tmpDRAM = 0x0ULL;
+uint32_t likwidPowerRead(int cpuId, bool verbose) {
+    uint32_t tmpPKG = 0x0UL;
+    uint32_t tmpPP0 = 0x0UL;
+    uint32_t tmpPP1 = 0x0UL;
+    uint32_t tmpDRAM = 0x0UL;
 
-    printf("\n\n--------LIKWID Power Read:--------\n");
-    power_read(cpuId, MSR_PKG_ENERGY_STATUS, (uint32_t*)&tmpPKG);
-    printf("MSR_PKG_ENERGY_STATUS   :%x\n", tmpPKG);
-    power_read(cpuId, MSR_PP0_ENERGY_STATUS, (uint32_t*)&tmpPP0);
-    printf("MSR_PP0_ENERGY_STATUS   :%x\n", tmpPP0);
-    power_read(cpuId, MSR_PP1_ENERGY_STATUS, (uint32_t*)&tmpPP1);
-    printf("MSR_PP1_ENERGY_STATUS   :%x\n", tmpPP1);
-    power_read(cpuId, MSR_DRAM_ENERGY_STATUS, (uint32_t*)&tmpDRAM);
-    printf("MSR_DRAM_ENERGY_STATUS  :%x\n", tmpDRAM);
-    printf("\n\n----------------------------------\n");
+    power_read(cpuId, MSR_PKG_ENERGY_STATUS, &tmpPKG);
+    power_read(cpuId, MSR_PP0_ENERGY_STATUS, &tmpPP0);
+    power_read(cpuId, MSR_PP1_ENERGY_STATUS, &tmpPP1);
+    power_read(cpuId, MSR_DRAM_ENERGY_STATUS, &tmpDRAM);
+
+    if (verbose) {
+        printf("\n--------LIKWID Power Read:--------\n");
+        printf("MSR_PKG_ENERGY_STATUS  :%f\n", tmpPKG * energy_unit);
+//        printf("MSR_PP0_ENERGY_STATUS  :%f\n", tmpPP0 * energy_unit);
+//        printf("MSR_PP1_ENERGY_STATUS  :%f\n", tmpPP1 * energy_unit);
+        printf("MSR_DRAM_ENERGY_STATUS :%f\n", tmpDRAM * energy_unit);
+        printf("----------------------------------\n");
+    }
 }
 
 uint32_t likwidPowerStart(int cpuId, PowerType domain) {
     PowerData powerdata;
     powerdata.before = 0;
     powerdata.domain = domain;
+    perfmon_setVerbosity(3);
     power_start(&powerdata, cpuId, domain);
+    perfmon_setVerbosity(0);
     return powerdata.before;
 }
 
@@ -63,13 +69,14 @@ uint32_t likwidPowerStop(int cpuId, PowerType domain) {
     return powerdata.after;
 }
 
-void likwidPowerPrint(uint32_t before, uint32_t after, PowerType domain) {
+double likwidPowerPrint(uint32_t before, uint32_t after, PowerType domain) {
     PowerData powerdata;
     powerdata.before = before;
     powerdata.after = after;
     powerdata.domain = domain;
     double energy = power_printEnergy(&powerdata);
-    printf("Energy: %f\n", energy);
+//    printf("Energy: %f Joules\n", energy);
+    return energy;
 }
 
 void likwidPowerInfo() {
