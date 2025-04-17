@@ -558,13 +558,13 @@ static void ompt_tsan_implicit_task(ompt_scope_endpoint_t endpoint,
       ToParallelData(parallel_data)->Delete();
       if (!thread_local_clock->stopped_clock) {
         if (!thread_local_clock->stopped_mpi_clock) {
-          thread_local_clock->Stop(CLOCK_ALL, __func__);
+          thread_local_clock->Stop(CLOCK_ALL, __func__, false);
         } else {
-          thread_local_clock->Stop(CLOCK_OMP, __func__);
+          thread_local_clock->Stop(CLOCK_OMP, __func__, false);
         }
       }
     } else if (team_size == 1) {
-      thread_local_clock->Stop(CLOCK_OMP, __func__);
+      thread_local_clock->Stop(CLOCK_OMP, __func__, false);
     }
 
     thread_local_clock->assertUCStopped(true);
@@ -1006,6 +1006,8 @@ static void ompt_tsan_finalize(ompt_data_t *tool_data) {
     getrusage(RUSAGE_SELF, &end);
     printf("MAX RSS[KBytes] during execution: %ld\n", end.ru_maxrss);
   }
+  
+  likwidPowerFinalize();
 
   if (!useMpi && analysis_flags)
     delete analysis_flags;

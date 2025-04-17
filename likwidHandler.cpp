@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <inttypes.h>
 #include "likwidHandler.h"
+#include <iostream>
 
 #ifdef LIKWID
 #include "likwid.h"
@@ -16,90 +17,91 @@ int is_rapl_available = 0;
 double energy_unit = 0.000061;
 
 void likwidPowerInit() {
-    int cpuid = 0;
-    int topo_initialized = topology_init();
-    if (topo_initialized < 0) {
-        printf("topology_init error");
-        return;
-    }
-    is_rapl_available = power_init(cpuid);
-//    HPMaddThread(cpuid);
+  int cpuid = 0;
+//  perfmon_setVerbosity(3);
+  int topo_initialized = topology_init();
+  if (topo_initialized < 0) {
+      printf("topology_init error");
+      return;
+  }
+  is_rapl_available = power_init(cpuid);
 }
 
 void likwidPowerFinalize() {
-    power_finalize();
+  power_finalize();
+  topology_finalize();
 }
 
-uint32_t likwidPowerRead(int cpuId, bool verbose) {
-    uint32_t tmpPKG = 0x0UL;
-    uint32_t tmpPP0 = 0x0UL;
-    uint32_t tmpPP1 = 0x0UL;
-    uint32_t tmpDRAM = 0x0UL;
+void likwidPowerRead(int cpuId, bool verbose) {
+  uint32_t tmpPKG = 0x0UL;
+  uint32_t tmpPP0 = 0x0UL;
+  uint32_t tmpPP1 = 0x0UL;
+  uint32_t tmpDRAM = 0x0UL;
+  uint32_t tmpPLATFORM = 0x0UL;
 
-    power_read(cpuId, MSR_PKG_ENERGY_STATUS, &tmpPKG);
-    power_read(cpuId, MSR_PP0_ENERGY_STATUS, &tmpPP0);
-    power_read(cpuId, MSR_PP1_ENERGY_STATUS, &tmpPP1);
-    power_read(cpuId, MSR_DRAM_ENERGY_STATUS, &tmpDRAM);
+  power_read(cpuId, MSR_PKG_ENERGY_STATUS, &tmpPKG);
+//  power_read(cpuId, MSR_PP0_ENERGY_STATUS, &tmpPP0);
+//  power_read(cpuId, MSR_PP1_ENERGY_STATUS, &tmpPP1);
+  power_read(cpuId, MSR_DRAM_ENERGY_STATUS, &tmpDRAM);
+//  power_read(cpuId, MSR_PLATFORM_ENERGY_STATUS, &tmpPLATFORM);
 
-    if (verbose) {
-        printf("\n--------LIKWID Power Read:--------\n");
-        printf("MSR_PKG_ENERGY_STATUS  :%f\n", tmpPKG * energy_unit);
-//        printf("MSR_PP0_ENERGY_STATUS  :%f\n", tmpPP0 * energy_unit);
-//        printf("MSR_PP1_ENERGY_STATUS  :%f\n", tmpPP1 * energy_unit);
-        printf("MSR_DRAM_ENERGY_STATUS :%f\n", tmpDRAM * energy_unit);
-        printf("----------------------------------\n");
-    }
+  if (verbose) {
+    std::cerr << ("\n--------LIKWID Power Read:--------\n");
+    std::cerr << "MSR_PKG_ENERGY_STATUS  :" << tmpPKG * energy_unit << std::endl;
+//    printf("MSR_PP0_ENERGY_STATUS  :%f\n", tmpPP0 * energy_unit);
+//    printf("MSR_PP1_ENERGY_STATUS  :%f\n", tmpPP1 * energy_unit);
+    std::cerr << "MSR_DRAM_ENERGY_STATUS :" << tmpDRAM * energy_unit << std::endl;
+//    printf("MSR_PLATFORM_ENERGY_STATUS :%f\n", tmpPLATFORM * energy_unit);
+    std::cerr << ("----------------------------------\n");
+  }
 }
 
 uint32_t likwidPowerStart(int cpuId, PowerType domain) {
-    PowerData powerdata;
-    powerdata.before = 0;
-    powerdata.domain = domain;
-    perfmon_setVerbosity(3);
-    power_start(&powerdata, cpuId, domain);
-    perfmon_setVerbosity(0);
-    return powerdata.before;
+  PowerData powerdata;
+  powerdata.before = 0;
+  powerdata.domain = domain;
+  power_start(&powerdata, cpuId, domain);
+  return powerdata.before;
 }
 
 uint32_t likwidPowerStop(int cpuId, PowerType domain) {
-    PowerData powerdata;
-    powerdata.after = 0;
-    powerdata.domain = domain;
-    power_stop(&powerdata, cpuId, domain);
-    return powerdata.after;
+  PowerData powerdata;
+  powerdata.after = 0;
+  powerdata.domain = domain;
+  power_stop(&powerdata, cpuId, domain);
+  return powerdata.after;
 }
 
 double likwidPowerPrint(uint32_t before, uint32_t after, PowerType domain) {
-    PowerData powerdata;
-    powerdata.before = before;
-    powerdata.after = after;
-    powerdata.domain = domain;
-    double energy = power_printEnergy(&powerdata);
-//    printf("Energy: %f Joules\n", energy);
-    return energy;
+  PowerData powerdata;
+  powerdata.before = before;
+  powerdata.after = after;
+  powerdata.domain = domain;
+  double val = power_printEnergy(&powerdata);
+  return val;
 }
 
 void likwidPowerInfo() {
-    printf("\n\n-------------LIKWID Info--------------\n");
+  printf("\n\n-------------LIKWID Info--------------\n");
 
-    printf("CPU Family: %x\n", get_cpuInfo()->family);
-    printf("CPU Model: %x\n", get_cpuInfo()->model);
-    PowerInfo* power_info = get_powerInfo();
-    printf("Has RAPL: %d\n\n", power_info->hasRAPL);
+  printf("CPU Family: %x\n", get_cpuInfo()->family);
+  printf("CPU Model: %x\n", get_cpuInfo()->model);
+  PowerInfo* power_info = get_powerInfo();
+  printf("Has RAPL: %d\n\n", power_info->hasRAPL);
 
-    for(int i = 0; i < NUM_POWER_DOMAINS; i++) {
-        printf("Name: %s (%x)\n", power_names[power_info->domains[i].type], power_info->domains[i].type);
-        printf("Energy Unit: %f\n", power_info->domains[i].energyUnit);
-        printf("Support Status: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_STATUS);
-        printf("Support Perf: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_PERF);
-        printf("Support Policy: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_POLICY);
-        printf("Support Limit: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_LIMIT);
-        printf("Support Info: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_INFO);
-        printf("TDP: %f\n", power_info->domains[i].tdp);
-        printf("Min Power: %f\n", power_info->domains[i].minPower);
-        printf("Max Power: %f\n", power_info->domains[i].maxPower);
-        printf("Max Time Window: %f\n\n", power_info->domains[i].maxTimeWindow);
-    }
+  for(int i = 0; i < NUM_POWER_DOMAINS; i++) {
+    printf("Name: %s (%x)\n", power_names[power_info->domains[i].type], power_info->domains[i].type);
+    printf("Energy Unit: %f\n", power_info->domains[i].energyUnit);
+    printf("Support Status: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_STATUS);
+    printf("Support Perf: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_PERF);
+    printf("Support Policy: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_POLICY);
+    printf("Support Limit: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_LIMIT);
+    printf("Support Info: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_INFO);
+    printf("TDP: %f\n", power_info->domains[i].tdp);
+    printf("Min Power: %f\n", power_info->domains[i].minPower);
+    printf("Max Power: %f\n", power_info->domains[i].maxPower);
+    printf("Max Time Window: %f\n\n", power_info->domains[i].maxTimeWindow);
+  }
 
-    printf("--------------------------------------\n");
+  printf("--------------------------------------\n");
 }

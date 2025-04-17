@@ -174,19 +174,28 @@ public:
       depValue = other.depValue;
     }
   }
-  void Start(const DependentMetric &ref, uint32_t energy_before) {
+  void Start(const DependentMetric &ref, uint32_t energy_before_local) {
     assert(stopped);
     assert(refValue >= 0 && refValue < 1000000);
     stopped = false;
     refValue -= ref.refValue;
-    energy_before = energy_before;
+    energy_before = energy_before_local;
   }
-  void Stop(const DependentMetric &ref, uint32_t energy_after) {
+  void Stop(const DependentMetric &ref, uint32_t energy_after, bool save_energy_measurement = true) {
     assert(!stopped);
     assert(refValue < 0);
     stopped = true;
     refValue += ref.refValue;
-    depValue += likwidPowerPrint(energy_before, energy_after, PKG);
+    if (save_energy_measurement) {
+      if (energy_before != 0)
+        depValue += likwidPowerPrint(energy_before, energy_after, PKG);
+      energy_before = 0;
+    }
+  }
+  void StopEnergy(uint32_t energy_after) {
+    if (energy_before != 0)
+      depValue += likwidPowerPrint(energy_before, energy_after, PKG);
+    energy_before = 0;
   }
   void Reset(double t = 0, double e = 0) {
     refValue = t;
@@ -195,11 +204,12 @@ public:
   }
   DependentMetric(double t) : refValue(t), stopped(t >= 0) {}
   DependentMetric() {}
+  // TODO: change depValue(0) if using MPI
   DependentMetric(const depMetric &values)
-      : refValue(values.fvalues[0]), depValue(values.fvalues[0]) {}
+      : refValue(values.fvalues[0]), depValue(0) {}
   void loadValues(depMetric &values) {
     values.fvalues[0] = refValue;
-    values.fvalues[0] = depValue;
+//    values.fvalues[0] = depValue;
   }
   double getTime() { return refValue; }
   double getEnergy() { return depValue; }
@@ -321,19 +331,17 @@ template <class T> struct threadClock : public syncClock<T>, MPI_COUNTS {
         stopped_mpi_clock(!analysis_flags->running) {}
   threadClock() {}
 
-  void Stop(ClockContext cc = CLOCK_OMP, const char *loc = NULL) {
+  void Stop(ClockContext cc = CLOCK_OMP, const char *loc = NULL, bool do_energy_measurement = true) {
     if (cc != CLOCK_OMP_ONLY && !analysis_flags->running)
       return;
-    Stop(getTime(), cc, loc);
+    Stop(getTime(), cc, loc, do_energy_measurement);
   }
 
-  void Stop(double time, ClockContext cc = CLOCK_OMP, const char *loc = NULL) {
+  void Stop(double time, ClockContext cc = CLOCK_OMP, const char *loc = NULL, bool do_energy_measurement = true) {
     T ref{time};
-    printf("<---------------- Here (thread id %d, %d)\n", thread_id, cc);
-    perfmon_setVerbosity(3);
-    uint32_t energy_measurement = likwidPowerStop(0, PKG);
-    perfmon_setVerbosity(0);
-    printf("<---------------- Here\n");
+    uint32_t energy_measurement = 0;
+    if (do_energy_measurement)
+      energy_measurement = likwidPowerStop(0, PKG);
     assert(loc);
 #if DEBUG_CLOCKS
     this->Print("Stopping at ", loc);
@@ -345,29 +353,38 @@ template <class T> struct threadClock : public syncClock<T>, MPI_COUNTS {
         if (openmp_thread)
           assertUCStopped(false);
         stopped_clock = true;
-        this->useful_computation_critical.Stop(ref, energy_measurement);
-        this->useful_computation_thread.Stop(ref, energy_measurement);
-        this->useful_computation_proc.Stop(ref, energy_measurement);
+        this->useful_computation_critical.Stop(ref, energy_measurement, do_energy_measurement);
+        this->useful_computation_thread.Stop(ref, energy_measurement, do_energy_measurement);
+        this->useful_computation_proc.Stop(ref, energy_measurement, do_energy_measurement);
       }
       if (cc != CLOCK_OMP) {
         assertMpiStopped(false);
         stopped_mpi_clock = true;
-        this->outsidempi_proc.Stop(ref, energy_measurement);
-        this->outsidempi_critical.Stop(ref, energy_measurement);
-        this->outsidempi_thread.Stop(ref, energy_measurement);
+        this->outsidempi_proc.Stop(ref, energy_measurement, do_energy_measurement);
+        this->outsidempi_critical.Stop(ref, energy_measurement, do_energy_measurement);
+        this->outsidempi_thread.Stop(ref, energy_measurement, do_energy_measurement);
       }
     }
     if (cc != CLOCK_MPI && cc != CLOCK_MPI_ONLY) {
       if (openmp_thread)
         assertOmpStopped(false);
       stopped_omp_clock = true;
-      this->outsideomp_thread.Stop(ref, energy_measurement);
-      this->outsideomp_critical.Stop(ref, energy_measurement);
-      this->outsideomp_proc.Stop(ref, energy_measurement);
+      this->outsideomp_thread.Stop(ref, energy_measurement, do_energy_measurement);
+      this->outsideomp_critical.Stop(ref, energy_measurement, do_energy_measurement);
+      this->outsideomp_proc.Stop(ref, energy_measurement, do_energy_measurement);
     }
 #if DEBUG_CLOCKS
     this->Print("Stopped at ", loc);
 #endif
+  }
+
+  void StopEnergy(uint32_t energy_after) {
+    this->useful_computation_critical.StopEnergy(energy_after);
+    this->useful_computation_thread.StopEnergy(energy_after);
+    this->useful_computation_proc.StopEnergy(energy_after);
+    this->outsideomp_thread.StopEnergy(energy_after);
+    this->outsideomp_critical.StopEnergy(energy_after);
+    this->outsideomp_proc.StopEnergy(energy_after);
   }
 
   void Start(ClockContext cc = CLOCK_OMP, const char *loc = NULL) {

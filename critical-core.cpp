@@ -15,6 +15,10 @@
 
 #include "criticalPath.h"
 
+#include <dlfcn.h>
+#include <iostream>
+#include <cstdlib>
+
 #ifdef USE_MPI
 #include <mpi.h>
 #endif
@@ -133,17 +137,16 @@ void finishMeasurement() {
 
   if (analysis_flags->running) {
     endProgrammTime = getTime();
-//    printf("<----------------------->\n");
-//    endProgrammEnergy = likwidPowerStop(0, PKG);
-//    printf("<-----------------------\n");
     analysis_flags->running = false;
   }
   if (thread_local_clock->stopped_omp_clock == false)
     thread_local_clock->Stop(endProgrammTime, CLOCK_OMP_ONLY, __func__);
 
   double totalRuntimeReal = endProgrammTime - startProgrammTime;
+  printf("Total runtime real: %lf sec\n", totalRuntimeReal);
   double totalRuntimeRealEnergy = likwidPowerPrint(startProgrammEnergy, endProgrammEnergy, PKG);
-//  double totalRuntimeRealEnergy = 1450751.413574;
+  thread_local_clock->StopEnergy(endProgrammEnergy);
+
   printf("Total runtime real energy: %lf J\n", totalRuntimeRealEnergy);
   // get max and avg Computation accross all threads
   MPI_COUNTS proc_counts, total_counts;
@@ -157,6 +160,12 @@ void finishMeasurement() {
       double curr_oot = tclock->outsideomp_thread.getTime();
       double curr_uc_e = tclock->useful_computation_thread.getEnergy();
       double curr_oot_e = tclock->outsideomp_thread.getEnergy();
+
+      std::cout << "Thread " << i << ": "
+                << "Useful Computation Energy: " << curr_uc_e
+                << ", Outside OMP Energy: " << curr_oot_e
+                << std::endl;
+
       if (curr_uc > uc_max[0]) {
         uc_max[0] = curr_uc;
         uc_max_e[0] = curr_uc_e;
@@ -191,9 +200,9 @@ void finishMeasurement() {
   uc_max[6] = uc_max[0];
   uc_avg[6] = uc_max[0] * num_threads;
 
-  uc_max_e[1] = uc_avg_e[1] = thread_local_clock->outsidempi_proc.getTime();
-  uc_max_e[3] = uc_avg_e[3] = thread_local_clock->useful_computation_proc.getTime();
-  uc_max_e[4] = uc_avg_e[4] = thread_local_clock->outsideomp_proc.getTime();
+  uc_max_e[1] = uc_avg_e[1] = thread_local_clock->outsidempi_proc.getEnergy();
+  uc_max_e[3] = uc_avg_e[3] = thread_local_clock->useful_computation_proc.getEnergy();
+  uc_max_e[4] = uc_avg_e[4] = thread_local_clock->outsideomp_proc.getEnergy();
   uc_max_e[5] = uc_avg_e[5] = uc_avg_e[3] - uc_avg_e[4];
   uc_avg_e[5] = uc_avg_e[5] * num_threads;
   uc_max_e[6] = uc_max_e[0];
@@ -441,17 +450,17 @@ void finishMeasurement() {
         "    Serialisation Efficiency:       " + std::to_string(SerE_e) + "\n";
     pop_string +=
         "    Transfer Efficiency:            " + std::to_string(TE_e) + "\n";
-    pop_string +=
-        "  MPI Parallel Efficiency:          " + std::to_string(mpiPE_e) + "\n";
-    pop_string +=
-        "    MPI Load Balance:               " + std::to_string(mpiLB_e) + "\n";
-    pop_string +=
-        "    MPI Communication Efficiency:   " + std::to_string(mpiCommE_e) +
-        "\n";
-    pop_string +=
-        "      MPI Serialisation Efficiency: " + std::to_string(mpiSerE_e) + "\n";
-    pop_string +=
-        "      MPI Transfer Efficiency:      " + std::to_string(mpiTE_e) + "\n";
+//    pop_string +=
+//        "  MPI Parallel Efficiency:          " + std::to_string(mpiPE_e) + "\n";
+//    pop_string +=
+//        "    MPI Load Balance:               " + std::to_string(mpiLB_e) + "\n";
+//    pop_string +=
+//        "    MPI Communication Efficiency:   " + std::to_string(mpiCommE_e) +
+//        "\n";
+//    pop_string +=
+//        "      MPI Serialisation Efficiency: " + std::to_string(mpiSerE_e) + "\n";
+//    pop_string +=
+//        "      MPI Transfer Efficiency:      " + std::to_string(mpiTE_e) + "\n";
     pop_string +=
         "  OMP Parallel Efficiency:          " + std::to_string(ompPE_e) + "\n";
     pop_string +=
@@ -529,4 +538,42 @@ void stopTool() {
     analysis_flags->running = false;
     stopMeasurement(time);
   }
+}
+
+using MainFunc = int(*)(int, char**, char**);
+
+static MainFunc real_main = nullptr;
+static bool finalized = false;
+
+static int my_main(int argc, char** argv, char** envp) {
+  int ret = real_main(argc, argv, envp);
+
+  if (!finalized) {
+    finalized = true;
+    endProgrammEnergy = likwidPowerStop(0, PKG);
+  }
+
+  return ret;
+}
+
+extern "C"
+int __libc_start_main(
+    MainFunc main_func,
+    int argc, char** ubp_av,
+    void (*init)(void),
+    void (*fini)(void),
+    void (*rtld_fini)(void),
+    void* stack_end)
+{
+  static auto orig_libc_start_main = reinterpret_cast<
+      int(*)(MainFunc, int, char**, void(*)(void), void(*)(void), void(*)(void), void*)
+      >(dlsym(RTLD_NEXT, "__libc_start_main"));
+
+  if (!orig_libc_start_main) {
+    std::cerr << "Error: Failed to locate original __libc_start_main!\n";
+  }
+
+  real_main = main_func;
+
+  return orig_libc_start_main(my_main, argc, ubp_av, init, fini, rtld_fini, stack_end);
 }

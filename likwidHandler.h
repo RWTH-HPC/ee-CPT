@@ -7,7 +7,7 @@ void likwidPowerInit();
 
 void likwidPowerFinalize();
 
-uint32_t likwidPowerRead(int cpuId, bool verbose = true);
+void likwidPowerRead(int cpuId, bool verbose = true);
 
 uint32_t likwidPowerStart(int cpuId, PowerType domain);
 
