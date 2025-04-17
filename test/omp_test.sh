@@ -20,10 +20,12 @@ module load iimpi likwid/5.4 hwloc
 
 export LIKWID_ROOT=/cvmfs/software.hpc.rwth.de/Linux/RH8/x86_64/intel/sapphirerapids/software/likwid/5.4.0-GCCcore-11.3.0
 
+cd ..
 make lib && \
-make clean && \
+make clean
 
-$CC test/omp_test.cpp likwidHandler.cpp -fopenmp -I$LIKWID_ROOT/include -L$LIKWID_ROOT/lib -llikwid -I. -DLIKWID -g -o test/omp_test && \
-LD_PRELOAD=/hpcwork/kr166361/ee-cpt/libEECPT.impi.so OMP_TOOL_LIBRARIES=/hpcwork/kr166361/ee-cpt/libEECPT.impi.so test/omp_test
+cd test
+$CC omp_test.cpp -fopenmp -I$LIKWID_ROOT/include -L$LIKWID_ROOT/lib -llikwid -I.. -DLIKWID -g -o omp_test && \
+LD_PRELOAD=../libEECPT.impi.so OMP_TOOL_LIBRARIES=../libEECPT.impi.so ./omp_test
 
 #likwid-powermeter test/omp_test
