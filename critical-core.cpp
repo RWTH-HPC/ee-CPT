@@ -161,9 +161,19 @@ void finishMeasurement() {
       double curr_uc_e = tclock->useful_computation_thread.getEnergy();
       double curr_oot_e = tclock->outsideomp_thread.getEnergy();
 
-      std::cout << "Thread " << i << ": "
-                << "Useful Computation Energy: " << curr_uc_e
-                << ", Outside OMP Energy: " << curr_oot_e
+      std::cout << "Thread " << i << ":\n"
+                << "UC Critical Time: " << tclock->useful_computation_critical.getTime() << "s\n"
+                << "UC Proc Time: " << tclock->useful_computation_proc.getTime() << "s\n"
+                << "UC Thread Time: " << tclock->useful_computation_thread.getTime() << "s\n"
+                << "Outside OMP Critical Time: " << tclock->outsideomp_critical.getTime() << "s\n"
+                << "Outside OMP Proc Time: " << tclock->outsideomp_proc.getTime() << "s\n"
+                << "Outside OMP Thread Time: " << tclock->outsideomp_thread.getTime() << "s\n\n"
+                << "UC Critical Energy: " << tclock->useful_computation_critical.getEnergy() << "J\n"
+                << "UC Proc Energy: " << tclock->useful_computation_proc.getEnergy() << "J\n"
+                << "UC Thread Energy: " << tclock->useful_computation_thread.getEnergy() << "J\n"
+                << "Outside OMP Critical Energy: " << tclock->outsideomp_critical.getEnergy() << "J\n"
+                << "Outside OMP Proc Energy: " << tclock->outsideomp_proc.getEnergy() << "J\n"
+                << "Outside OMP Thread Energy: " << tclock->outsideomp_thread.getEnergy() << "J\n"
                 << std::endl;
 
       if (curr_uc > uc_max[0]) {
