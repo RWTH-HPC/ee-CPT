@@ -14,13 +14,79 @@
 //===----------------------------------------------------------------------===//
 
 #include "criticalPath.h"
+#include "errorhandler.h"
+#include "parse_flags.h"
+#include <time.h>
+#ifdef USE_MPI
+#include <mpi.h>
+#endif
 
+#ifdef EE_CPT
 #include <dlfcn.h>
 #include <iostream>
 #include <cstdlib>
+#endif
 
-#ifdef USE_MPI
-#include <mpi.h>
+extern "C" void __cxa_pure_virtual() {
+  assert(false && "Pure virtual function must not be called");
+  abort();
+}
+
+#ifdef USE_ERRHANDLER
+#include <execinfo.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#define CALLSTACK_SIZE 20
+static void print_stack(void) {
+  int nptrs;
+  void *buf[CALLSTACK_SIZE + 1];
+  nptrs = backtrace(buf, CALLSTACK_SIZE);
+  backtrace_symbols_fd(buf, nptrs, STDOUT_FILENO);
+}
+
+static void set_signalhandlers(sighandler_t handler) {
+  signal(SIGSEGV, handler);
+  signal(SIGINT, handler);
+  signal(SIGHUP, handler);
+  signal(SIGABRT, handler);
+  signal(SIGTERM, handler);
+  signal(SIGUSR2, handler);
+  signal(SIGQUIT, handler);
+  signal(SIGALRM, handler);
+}
+
+void disable_signalhandlers() { set_signalhandlers(SIG_DFL); }
+
+void mySignalHandler(int signum) {
+  disable_signalhandlers();
+  printf("pid %i caught signal nr %i\n", getpid(), signum);
+  if (signum == SIGINT || signum == SIGKILL) {
+    print_stack();
+    _exit(signum + 128);
+  }
+  if (signum == SIGTERM || signum == SIGUSR2) {
+    print_stack();
+    fflush(stdout);
+    sleep(1);
+    _exit(signum + 128);
+  }
+  print_stack();
+
+  printf("Waiting up to %i seconds to attach with a debugger.\n", 20);
+  sleep(20);
+  _exit(1);
+}
+
+void init_signalhandlers() {
+  if (!analysis_flags->stacktrace)
+    return;
+  if (analysis_flags->verbose)
+    fprintf(analysis_flags->output, "Setting signal handlers\n");
+  set_signalhandlers(mySignalHandler);
+}
+
 #endif
 
 double localTimeOffset{0};
@@ -33,8 +99,6 @@ double getTime() {
 int myProcId = 0;
 bool useMpi = false;
 
-AnalysisFlags *analysis_flags = nullptr;
-
 ompt_finalize_tool_t critical_ompt_finalize_tool{nullptr};
 
 uint64_t my_next_id() {
@@ -45,10 +109,13 @@ uint64_t my_next_id() {
 
 double totalProgrammTime = 0;
 double startProgrammTime = getTime(), endProgrammTime;
+#ifdef EE_CPT
 uint32_t startProgrammEnergy, endProgrammEnergy;
+#endif
 double crit_path_useful_time = 0;
 
-std::vector<THREAD_CLOCK *> *thread_clocks = nullptr;
+Vector<THREAD_CLOCK *> *thread_clocks = nullptr;
+Vector<omptCounts *> *thread_counts = nullptr;
 thread_local THREAD_CLOCK *thread_local_clock = nullptr;
 
 void resetMpiClock(THREAD_CLOCK *thread_clock) {
@@ -82,14 +149,21 @@ void resetMpiClock(THREAD_CLOCK *thread_clock) {
 void startMeasurement(double time) {
   auto initialStart = startProgrammTime;
   startProgrammTime = time;
+#ifdef EE_CPT
   startProgrammEnergy = likwidPowerStart(0, PKG);
+#endif
   if (analysis_flags->verbose)
-    printf("Initialize after %lf s\n", startProgrammTime - initialStart);
+    fprintf(analysis_flags->output, "Initialize after %lf s\n",
+            startProgrammTime - initialStart);
 }
 
 void stopMeasurement(double time) {
   endProgrammTime = time;
+#ifdef EE_CPT
+  printf("StopMeasurement start\n");
   endProgrammEnergy = likwidPowerStop(0, PKG);
+  printf("StopMeasurement end\n");
+#endif
 }
 
 template <>
@@ -104,36 +178,29 @@ double atomic_add<double>(std::atomic<double> &operand, double value_to_add) {
 }
 
 #define NUM_SHARED_METRICS 7
-// 0 - useful computation thread
-// 1 - outside mpi proc
-// 2 - outside omp thread
-// 3 - useful computation proc
-// 4 - outside omp proc
-// 5 - (useful computation proc - outside omp proc) * num_threads
-// 6 - useful computation thread * num_threads
-
-std::string colorize(std::string text) {
-  if (!analysis_flags->colorize)
-    return text;
-  return "\033[1;35m" + text + "\033[0m";
-}
 
 void finishMeasurement() {
+  static int finished = 0;
+  if (finished)
+    return;
+  finished = 1;
   int number_of_procs = 1;
   int total_threads = 0;
   int num_threads = 0;
   if (thread_clocks)
-    total_threads = num_threads = thread_clocks->size();
+    total_threads = num_threads = thread_clocks->Size();
 
   double avgComputation[NUM_SHARED_METRICS] = {0};
   double maxComputation[NUM_SHARED_METRICS] = {0};
   double uc_avg[NUM_SHARED_METRICS] = {0};
   double uc_max[NUM_SHARED_METRICS] = {0};
 
+#ifdef EE_CPT
   double avgComputationEnergy[NUM_SHARED_METRICS] = {0};
   double maxComputationEnergy[NUM_SHARED_METRICS] = {0};
   double uc_avg_e[NUM_SHARED_METRICS] = {0};
   double uc_max_e[NUM_SHARED_METRICS] = {0};
+#endif
 
   if (analysis_flags->running) {
     endProgrammTime = getTime();
@@ -143,11 +210,12 @@ void finishMeasurement() {
     thread_local_clock->Stop(endProgrammTime, CLOCK_OMP_ONLY, __func__);
 
   double totalRuntimeReal = endProgrammTime - startProgrammTime;
-  printf("Total runtime real: %lf sec\n", totalRuntimeReal);
+#ifdef EE_CPT
+//  printf("Total runtime real: %lf sec\n", totalRuntimeReal);
   double totalRuntimeRealEnergy = likwidPowerPrint(startProgrammEnergy, endProgrammEnergy, PKG);
   thread_local_clock->StopEnergy(endProgrammEnergy);
-
   printf("Total runtime real energy: %lf J\n", totalRuntimeRealEnergy);
+#endif
   // get max and avg Computation accross all threads
   MPI_COUNTS proc_counts, total_counts;
   if (num_threads > 0) {
@@ -158,9 +226,10 @@ void finishMeasurement() {
       tclock->assertOmpStopped(true);
       double curr_uc = tclock->useful_computation_thread.getTime();
       double curr_oot = tclock->outsideomp_thread.getTime();
+#ifdef EE_CPT
       double curr_uc_e = tclock->useful_computation_thread.getEnergy();
       double curr_oot_e = tclock->outsideomp_thread.getEnergy();
-
+#ifdef EE_CPT_DEBUG
       std::cout << "Thread " << i << ":\n"
                 << "UC Critical Time: " << tclock->useful_computation_critical.getTime() << "s\n"
                 << "UC Proc Time: " << tclock->useful_computation_proc.getTime() << "s\n"
@@ -175,32 +244,43 @@ void finishMeasurement() {
                 << "Outside OMP Proc Energy: " << tclock->outsideomp_proc.getEnergy() << "J\n"
                 << "Outside OMP Thread Energy: " << tclock->outsideomp_thread.getEnergy() << "J\n"
                 << std::endl;
-
+#endif
+#endif
       if (curr_uc > uc_max[0]) {
         uc_max[0] = curr_uc;
+#ifdef EE_CPT
         uc_max_e[0] = curr_uc_e;
+#endif
       }
       if (curr_oot > uc_max[2]) {
         uc_max[2] = curr_oot;
+#ifdef EE_CPT
         uc_max_e[2] = curr_oot_e;
+#endif
       }
       uc_avg[0] += curr_uc;
       uc_avg[2] += curr_oot;
+#ifdef EE_CPT
       uc_avg_e[0] += curr_uc_e;
       uc_avg_e[2] += curr_oot_e;
+#endif
     }
-    // Does this make any sense???
     uc_avg[0] = uc_avg[0];
 
     uc_avg[2] = uc_avg[2];
+    if (thread_counts)
+      for (int i = 1; i < thread_counts->Size(); i++)
+        (*thread_counts)[0]->add(*(*thread_counts)[i]);
   } else {
     num_threads = 1;
     uc_max[0] = uc_avg[0] =
         thread_local_clock->useful_computation_thread.getTime();
     uc_max[2] = uc_avg[2] = thread_local_clock->outsideomp_thread.getTime();
+#ifdef EE_CPT
     uc_max_e[0] = uc_avg_e[0] =
         thread_local_clock->useful_computation_thread.getEnergy();
     uc_max_e[2] = uc_avg_e[2] = thread_local_clock->outsideomp_thread.getEnergy();
+#endif
   }
   uc_max[1] = uc_avg[1] = thread_local_clock->outsidempi_proc.getTime();
   uc_max[3] = uc_avg[3] = thread_local_clock->useful_computation_proc.getTime();
@@ -210,6 +290,7 @@ void finishMeasurement() {
   uc_max[6] = uc_max[0];
   uc_avg[6] = uc_max[0] * num_threads;
 
+#ifdef EE_CPT
   uc_max_e[1] = uc_avg_e[1] = thread_local_clock->outsidempi_proc.getEnergy();
   uc_max_e[3] = uc_avg_e[3] = thread_local_clock->useful_computation_proc.getEnergy();
   uc_max_e[4] = uc_avg_e[4] = thread_local_clock->outsideomp_proc.getEnergy();
@@ -217,6 +298,7 @@ void finishMeasurement() {
   uc_avg_e[5] = uc_avg_e[5] * num_threads;
   uc_max_e[6] = uc_max_e[0];
   uc_avg_e[6] = uc_max_e[0] * num_threads;
+#endif
 
 #ifdef USE_MPI
   if (useMpi) {
@@ -225,6 +307,12 @@ void finishMeasurement() {
                 MPI_MAX, 0, MPI_COMM_WORLD);
     PMPI_Reduce(&uc_avg, &avgComputation, NUM_SHARED_METRICS, MPI_DOUBLE,
                 MPI_SUM, 0, MPI_COMM_WORLD);
+//#ifdef EE_CPT
+//    PMPI_Reduce(&uc_max_e, &maxComputationEnergy, NUM_SHARED_METRICS, MPI_DOUBLE,
+//                MPI_MAX, 0, MPI_COMM_WORLD);
+//    PMPI_Reduce(&uc_avg_e, &avgComputationEnergy, NUM_SHARED_METRICS, MPI_DOUBLE,
+//                MPI_SUM, 0, MPI_COMM_WORLD);
+//#endif
     PMPI_Reduce(&num_threads, &total_threads, 1, MPI_INT, MPI_SUM, 0,
                 MPI_COMM_WORLD);
     PMPI_Reduce(&proc_counts, &total_counts, sizeof(proc_counts) / sizeof(int),
@@ -232,6 +320,11 @@ void finishMeasurement() {
     double localRuntimeReal = totalRuntimeReal;
     PMPI_Reduce(&localRuntimeReal, &totalRuntimeReal, 1, MPI_DOUBLE, MPI_MAX, 0,
                 MPI_COMM_WORLD);
+//#ifdef EE_CPT
+//    double localRuntimeRealEnergy = totalRuntimeRealEnergy;
+//    PMPI_Reduce(&localRuntimeRealEnergy, &totalRuntimeRealEnergy, 1, MPI_DOUBLE, MPI_MAX, 0,
+//                MPI_COMM_WORLD);
+//#endif
     PMPI_Comm_size(MPI_COMM_WORLD, &number_of_procs);
     avgComputation[1] = avgComputation[1] / number_of_procs;
     avgComputation[3] = avgComputation[3] / number_of_procs;
@@ -240,24 +333,36 @@ void finishMeasurement() {
     avgComputation[2] = avgComputation[2] / total_threads;
     avgComputation[5] = avgComputation[5] / total_threads;
     avgComputation[6] = avgComputation[6] / total_threads;
+//#ifdef EE_CPT
+//    avgComputationEnergy[1] = avgComputationEnergy[1] / number_of_procs;
+//    avgComputationEnergy[3] = avgComputationEnergy[3] / number_of_procs;
+//    avgComputationEnergy[4] = avgComputationEnergy[4] / number_of_procs;
+//    avgComputationEnergy[0] = avgComputationEnergy[0] / total_threads;
+//    avgComputationEnergy[2] = avgComputationEnergy[2] / total_threads;
+//    avgComputationEnergy[5] = avgComputationEnergy[5] / total_threads;
+//    avgComputationEnergy[6] = avgComputationEnergy[6] / total_threads;
+//#endif
   } else
 #endif
   {
     for (int i = 0; i < NUM_SHARED_METRICS; i++) {
       maxComputation[i] = uc_max[i];
       avgComputation[i] = uc_avg[i];
+#ifdef EE_CPT
       maxComputationEnergy[i] = uc_max_e[i];
       avgComputationEnergy[i] = uc_avg_e[i];
+#endif
     }
     avgComputation[0]/=num_threads;
     avgComputation[2]/=num_threads;
     avgComputation[5]/=num_threads;
     avgComputation[6]/=num_threads;
-
+#ifdef EE_CPT
     avgComputationEnergy[0]/=num_threads;
     avgComputationEnergy[2]/=num_threads;
     avgComputationEnergy[5]/=num_threads;
     avgComputationEnergy[6]/=num_threads;
+#endif
   }
   if (myProcId == 0) { // display results on master thread
                        // calculate pop metrics
@@ -267,224 +372,238 @@ void finishMeasurement() {
         thread_local_clock->outsidempi_critical.getTime();
     double totalOutsideOMPIdeal =
         thread_local_clock->outsideomp_critical.getTime();
-
+#ifdef EE_CPT
     double totalRuntimeIdealEnergy =
         thread_local_clock->useful_computation_critical.getEnergy();
     double totalOutsideMPIIdealEnergy =
         thread_local_clock->outsidempi_critical.getEnergy();
     double totalOutsideOMPIdealEnergy =
         thread_local_clock->outsideomp_critical.getEnergy();
-
+#endif
     avgComputation[5] = avgComputation[5] + totalRuntimeReal;
     maxComputation[5] = maxComputation[5] + totalRuntimeReal;
+#ifdef EE_CPT
     avgComputationEnergy[5] = avgComputationEnergy[5] + totalRuntimeRealEnergy;
     maxComputationEnergy[5] = maxComputationEnergy[5] + totalRuntimeRealEnergy;
-
+#endif
     double CommE = maxComputation[0] / totalRuntimeReal;
     double TE = totalRuntimeIdeal / totalRuntimeReal;
     double SerE = maxComputation[0] / totalRuntimeIdeal;
     double LB = avgComputation[0] / maxComputation[0];
     double PE = LB * CommE;
-
+#ifdef EE_CPT
     double CommE_e = maxComputationEnergy[0] / totalRuntimeRealEnergy;
     double TE_e = totalRuntimeIdealEnergy / totalRuntimeRealEnergy;
     double SerE_e = maxComputationEnergy[0] / totalRuntimeIdealEnergy;
     double LB_e = avgComputationEnergy[0] / maxComputationEnergy[0];
     double PE_e = LB_e * CommE_e;
+#endif
 
     double mpiLB = avgComputation[6] / maxComputation[0];
     double ompLB = LB / mpiLB;
-
+#ifdef EE_CPT
     double mpiLB_e = avgComputationEnergy[6] / maxComputationEnergy[0];
     double ompLB_e = LB_e / mpiLB_e;
-
+#endif
     double ompTE = totalOutsideOMPIdeal / totalRuntimeReal;
     double mpiTE = TE / ompTE;
-
+#ifdef EE_CPT
     double ompTE_e = totalOutsideOMPIdealEnergy / totalRuntimeRealEnergy;
     double mpiTE_e = TE_e / ompTE_e;
-
+#endif
     double mpiSerE = maxComputation[3] / totalRuntimeIdeal;
     double ompSerE = SerE / mpiSerE;
-
+#ifdef EE_CPT
     double mpiSerE_e = maxComputationEnergy[3] / totalRuntimeIdealEnergy;
     double ompSerE_e = SerE_e / mpiSerE_e;
-
+#endif
     double mpiCommE = mpiSerE * mpiTE;
     double ompCommE = ompSerE * ompTE;
-
+#ifdef EE_CPT
     double mpiCommE_e = mpiSerE_e * mpiTE_e;
     double ompCommE_e = ompSerE_e * ompTE_e;
-
+#endif
     double ompPE = ompLB * ompCommE;
     double mpiPE = mpiLB * mpiCommE;
-
+#ifdef EE_CPT
     double ompPE_e = ompLB_e * ompCommE_e;
     double mpiPE_e = mpiLB_e * mpiCommE_e;
+#endif
+    FILE *of = stdout;
+    bool openedFile{false};
 
-    if (analysis_flags->verbose) {
-      std::string pop_string_total =
-          "\n[pop] sere:" + std::to_string(SerE) + ":te:" + std::to_string(TE) +
-          ":comme:" + std::to_string(CommE) + ":lb:" + std::to_string(LB) +
-          ":pe:" + std::to_string(PE) +
-          ":crittime:" + std::to_string(totalRuntimeIdeal) +
-          ":totaltime:" + std::to_string(totalRuntimeReal) +
-          ":avgcomputation:" + std::to_string(avgComputation[0]) +
-          ":maxcomputation:" + std::to_string(maxComputation[0]) + "\n";
-      std::cout << pop_string_total;
-      std::cout << "\n\n--------MPI stats:--------\n";
-      if (total_counts.send)
-        std::cout << "MPI_*send: " << total_counts.send << std::endl;
-      if (total_counts.isend)
-        std::cout << "MPI_I*send: " << total_counts.isend << std::endl;
-      if (total_counts.recv)
-        std::cout << "MPI_Recv: " << total_counts.recv << std::endl;
-      if (total_counts.irecv)
-        std::cout << "MPI_Irecv: " << total_counts.irecv << std::endl;
-      if (total_counts.coll)
-        std::cout << "MPI_*coll: " << total_counts.coll << std::endl;
-      if (total_counts.coll)
-        std::cout << "MPI_I*coll: " << total_counts.coll << std::endl;
-      if (total_counts.test)
-        std::cout << "MPI_Test*: " << total_counts.test << std::endl;
-      if (total_counts.wait)
-        std::cout << "MPI_Wait*: " << total_counts.wait << std::endl
-                  << std::endl;
-
-      std::cout << "\n\n--------CritPath Analysis Tool results:--------\n";
-      std::cout << "=> Number of processes:          " +
-                       std::to_string(number_of_procs) + "\n";
-      std::cout << "=> Number of threads:            " +
-                       std::to_string(total_threads) + "\n";
-      std::cout << "=> Average Computation (in s):   " +
-                       std::to_string(avgComputation[0]) + "\n";
-      std::cout << "=> Maximum Computation (in s):   " +
-                       std::to_string(maxComputation[0]) + "\n";
-      std::cout << "=> Max crit. computation (in s): " +
-                       std::to_string(totalRuntimeIdeal) + "\n";
-      std::cout << "=> Average crit. proc-local computation (in s):   " +
-                       std::to_string(avgComputation[3]) + "\n";
-      std::cout << "=> Maximum crit. proc-local computation (in s):   " +
-                       std::to_string(maxComputation[3]) + "\n";
-      std::cout << "=> Average crit. proc-local Outside OpenMP (in s):   " +
-                       std::to_string(avgComputation[4]) + "\n";
-      std::cout << "=> Maximum crit. proc-local Outside OpenMP (in s):   " +
-                       std::to_string(maxComputation[4]) + "\n";
-      std::cout << "=> Average proc-local rumtime (in s):   " +
-                       std::to_string(avgComputation[5]) + "\n";
-      std::cout << "=> Maximum proc-local runtime (in s):   " +
-                       std::to_string(maxComputation[5]) + "\n";
-      std::cout << "=> Average PL-max Computation (in s):   " +
-                       std::to_string(avgComputation[6]) + "\n";
-      std::cout << "=> Maximum PL-max Computation (in s):   " +
-                       std::to_string(maxComputation[6]) + "\n";
-      /*    std::cout << "=> Average Outside MPI (in s):   " +
-                          std::to_string(avgComputation[1]) + "\n";
-          std::cout << "=> Maximum Outside MPI (in s):   " +
-                          std::to_string(maxComputation[1]) + "\n";
-          std::cout << "=> Max crit. Outside MPI (in s): " +
-                          std::to_string(totalOutsideMPIIdeal) + "\n";*/
-      std::cout << "=> Average Outside OpenMP (in s):   " +
-                       std::to_string(avgComputation[2]) + "\n";
-      std::cout << "=> Maximum Outside OpenMP (in s):   " +
-                       std::to_string(maxComputation[2]) + "\n";
-      std::cout << "=> Max crit. Outside OpenMP (in s): " +
-                       std::to_string(totalOutsideOMPIdeal) + "\n";
-      std::cout << "=> Total runtime (in s):         " +
-                       std::to_string(totalRuntimeReal) + "\n\n";
+    if (analysis_flags->data_path) {
+      if (strcmp("stdout", analysis_flags->data_path) == 0) {
+        of = stdout;
+      } else if (strcmp("stderr", analysis_flags->data_path) == 0) {
+        of = stderr;
+      } else {
+        auto len = strlen(analysis_flags->data_path);
+        char *tempath = (char *)malloc(len + 15);
+        sprintf(tempath, "%s-%ix%i.txt", analysis_flags->data_path,
+                number_of_procs, num_threads);
+        of = fopen(tempath, "w");
+        if (analysis_flags->verbose) {
+          fprintf(analysis_flags->output, "Opened file %s for output\n",
+                  tempath);
+        }
+        free(tempath);
+        openedFile = true;
+      }
     }
 
+    if (analysis_flags->verbose) {
+      fprintf(
+          of,
+          "\n[pop] "
+          "sere:%6.3lf:te:%6.3lf:comme:%6.3lf:lb:%6.3lf:pe:%6.3lf:crittime:%2."
+          "5lf:totaltime:%6.3lf:avgcomputation:%6.3lf:maxcomputation:%6.3lf\n",
+          SerE, TE, CommE, LB, PE, totalRuntimeIdeal, totalRuntimeReal,
+          avgComputation[0], maxComputation[0]);
+      fprintf(of, "\n\n--------MPI stats:--------\n");
+      if (total_counts.send)
+        fprintf(of, "MPI_*send: %i\n", total_counts.send);
+      if (total_counts.isend)
+        fprintf(of, "MPI_I*send: %i\n", total_counts.isend);
+      if (total_counts.probe)
+        fprintf(of, "MPI_*mprobe: %i\n", total_counts.probe);
+      if (total_counts.recv)
+        fprintf(of, "MPI_Recv: %i\n", total_counts.recv);
+      if (total_counts.irecv)
+        fprintf(of, "MPI_Irecv: %i\n", total_counts.irecv);
+      if (total_counts.coll)
+        fprintf(of, "MPI_*coll: %i\n", total_counts.coll);
+      if (total_counts.coll)
+        fprintf(of, "MPI_I*coll: %i\n", total_counts.coll);
+      if (total_counts.test)
+        fprintf(of, "MPI_Test*: %i\n", total_counts.test);
+      if (total_counts.wait)
+        fprintf(of, "MPI_Wait*: %i\n", total_counts.wait);
 
-    std::string pop_string =
-        colorize("\n----------------POP metrics----------------\n");
-    pop_string +=
-        "Parallel Efficiency:                " + std::to_string(PE) + "\n";
-    pop_string +=
-        "  Load Balance:                     " + std::to_string(LB) + "\n";
-    pop_string +=
-        "  Communication Efficiency:         " + std::to_string(CommE) + "\n";
-    pop_string +=
-        "    Serialisation Efficiency:       " + std::to_string(SerE) + "\n";
-    pop_string +=
-        "    Transfer Efficiency:            " + std::to_string(TE) + "\n";
-    pop_string +=
-        "  MPI Parallel Efficiency:          " + std::to_string(mpiPE) + "\n";
-    pop_string +=
-        "    MPI Load Balance:               " + std::to_string(mpiLB) + "\n";
-    pop_string +=
-        "    MPI Communication Efficiency:   " + std::to_string(mpiCommE) +
-        "\n";
-    pop_string +=
-        "      MPI Serialisation Efficiency: " + std::to_string(mpiSerE) + "\n";
-    /*    pop_string +=
-            "  MPI Parallel Efficiency2:          " + std::to_string(mpiPE2) +
-       "\n"; pop_string += "    MPI Communication Efficiency2:   " +
-       std::to_string(mpiCommE2) +
-            "\n";
-        pop_string +=
-            "      MPI Serialisation Efficiency2: " + std::to_string(mpiSerE2) +
-       "\n";*/
-    pop_string +=
-        "      MPI Transfer Efficiency:      " + std::to_string(mpiTE) + "\n";
-    pop_string +=
-        "  OMP Parallel Efficiency:          " + std::to_string(ompPE) + "\n";
-    pop_string +=
-        "    OMP Load Balance:               " + std::to_string(ompLB) + "\n";
-    pop_string +=
-        "    OMP Communication Efficiency:   " + std::to_string(ompCommE) +
-        "\n";
-    pop_string +=
-        "      OMP Serialisation Efficiency: " + std::to_string(ompSerE) + "\n";
-    /*    pop_string +=
-            "  OMP Parallel Efficiency2:          " + std::to_string(ompPE2) +
-       "\n"; pop_string += "    OMP Communication Efficiency2:   " +
-       std::to_string(ompCommE2) +
-            "\n";
-        pop_string +=
-            "      OMP Serialisation Efficiency2: " + std::to_string(ompSerE2) +
-       "\n";*/
-    pop_string +=
-        "      OMP Transfer Efficiency:      " + std::to_string(ompTE) + "\n";
-    pop_string += colorize("-------------------------------------------\n\n");
+      if(thread_counts){
+        fprintf(of, "\n\n--------OMPT stats:--------\n");
+        auto *tCounts = (*thread_counts)[0];
+        if(tCounts->taskCreate)
+          fprintf(of, "taskCreate: %i\n", tCounts->taskCreate);
+        if(tCounts->taskSchedule)
+          fprintf(of, "taskSchedule: %i\n", tCounts->taskSchedule);
+        if(tCounts->implTaskBegin)
+          fprintf(of, "implTaskBegin: %i\n", tCounts->implTaskBegin);
+        if(tCounts->implTaskEnd)
+          fprintf(of, "implTaskEnd: %i\n", tCounts->implTaskEnd);
+        if(tCounts->syncRegionBegin)
+          fprintf(of, "syncRegionBegin: %i\n", tCounts->syncRegionBegin);
+        if(tCounts->syncRegionEnd)
+          fprintf(of, "syncRegionEnd: %i\n", tCounts->syncRegionEnd);
+        if(tCounts->mutexAcquire)
+          fprintf(of, "mutexAcquire: %i\n", tCounts->mutexAcquire);
+      }
 
+      fprintf(of, "\n\n--------CritPath Analysis Tool results:--------\n");
+      fprintf(of, "=> Number of processes:          %i\n", number_of_procs);
+      fprintf(of, "=> Number of threads:            %i\n", total_threads);
+      fprintf(of, "=> Average Computation (in s):   %6.3lf\n",
+              avgComputation[0]);
+      fprintf(of, "=> Maximum Computation (in s):   %6.3lf\n",
+              maxComputation[0]);
+      fprintf(of, "=> Max crit. computation (in s): %6.3lf\n",
+              totalRuntimeIdeal);
+      fprintf(of, "=> Average crit. proc-local computation (in s):    %6.3lf\n",
+              avgComputation[3]);
+      fprintf(of, "=> Maximum crit. proc-local computation (in s):    %6.3lf\n",
+              maxComputation[3]);
+      fprintf(of, "=> Average crit. proc-local Outside OpenMP (in s): %6.3lf\n",
+              avgComputation[4]);
+      fprintf(of, "=> Maximum crit. proc-local Outside OpenMP (in s): %6.3lf\n",
+              maxComputation[4]);
+      fprintf(of, "=> Average proc-local rumtime (in s):   %6.3lf\n",
+              avgComputation[5]);
+      fprintf(of, "=> Maximum proc-local runtime (in s):   %6.3lf\n",
+              maxComputation[5]);
+      fprintf(of, "=> Average PL-max Computation (in s):   %6.3lf\n",
+              avgComputation[6]);
+      fprintf(of, "=> Maximum PL-max Computation (in s):   %6.3lf\n",
+              maxComputation[6]);
+      fprintf(of, "=> Average Outside OpenMP (in s):   %6.3lf\n",
+              avgComputation[2]);
+      fprintf(of, "=> Maximum Outside OpenMP (in s):   %6.3lf\n",
+              maxComputation[2]);
+      fprintf(of, "=> Max crit. Outside OpenMP (in s): %6.3lf\n",
+              totalOutsideOMPIdeal);
+      fprintf(of, "=> Total runtime (in s):         %6.3lf\n",
+              totalRuntimeReal);
+    }
 
-    pop_string +=
-        colorize("\n-----------Energy metrics (PKG)------------\n");
-    pop_string +=
-        "Parallel Efficiency:                " + std::to_string(PE_e) + "\n";
-    pop_string +=
-        "  Load Balance:                     " + std::to_string(LB_e) + "\n";
-    pop_string +=
-        "  Communication Efficiency:         " + std::to_string(CommE_e) + "\n";
-    pop_string +=
-        "    Serialisation Efficiency:       " + std::to_string(SerE_e) + "\n";
-    pop_string +=
-        "    Transfer Efficiency:            " + std::to_string(TE_e) + "\n";
-//    pop_string +=
-//        "  MPI Parallel Efficiency:          " + std::to_string(mpiPE_e) + "\n";
-//    pop_string +=
-//        "    MPI Load Balance:               " + std::to_string(mpiLB_e) + "\n";
-//    pop_string +=
-//        "    MPI Communication Efficiency:   " + std::to_string(mpiCommE_e) +
-//        "\n";
-//    pop_string +=
-//        "      MPI Serialisation Efficiency: " + std::to_string(mpiSerE_e) + "\n";
-//    pop_string +=
-//        "      MPI Transfer Efficiency:      " + std::to_string(mpiTE_e) + "\n";
-    pop_string +=
-        "  OMP Parallel Efficiency:          " + std::to_string(ompPE_e) + "\n";
-    pop_string +=
-        "    OMP Load Balance:               " + std::to_string(ompLB_e) + "\n";
-    pop_string +=
-        "    OMP Communication Efficiency:   " + std::to_string(ompCommE_e) +
-        "\n";
-    pop_string +=
-        "      OMP Serialisation Efficiency: " + std::to_string(ompSerE_e) + "\n";
-    pop_string +=
-        "      OMP Transfer Efficiency:      " + std::to_string(ompTE_e) + "\n";
-    pop_string += colorize("-------------------------------------------\n");
+    fprintf(of, "\n----------------POP metrics----------------\n");
+    fprintf(of, "Parallel Efficiency:                %6.3lf\n",
+            PE * analysis_flags->metric_factor);
+    fprintf(of, "  Load Balance:                     %6.3lf\n",
+            LB * analysis_flags->metric_factor);
+    fprintf(of, "  Communication Efficiency:         %6.3lf\n",
+            CommE * analysis_flags->metric_factor);
+    fprintf(of, "    Serialisation Efficiency:       %6.3lf\n",
+            SerE * analysis_flags->metric_factor);
+    fprintf(of, "    Transfer Efficiency:            %6.3lf\n",
+            TE * analysis_flags->metric_factor);
+    fprintf(of, "  MPI Parallel Efficiency:          %6.3lf\n",
+            mpiPE * analysis_flags->metric_factor);
+    fprintf(of, "    MPI Load Balance:               %6.3lf\n",
+            mpiLB * analysis_flags->metric_factor);
+    fprintf(of, "    MPI Communication Efficiency:   %6.3lf\n",
+            mpiCommE * analysis_flags->metric_factor);
+    fprintf(of, "      MPI Serialisation Efficiency: %6.3lf\n",
+            mpiSerE * analysis_flags->metric_factor);
+    fprintf(of, "      MPI Transfer Efficiency:      %6.3lf\n",
+            mpiTE * analysis_flags->metric_factor);
+    fprintf(of, "  OMP Parallel Efficiency:          %6.3lf\n",
+            ompPE * analysis_flags->metric_factor);
+    fprintf(of, "    OMP Load Balance:               %6.3lf\n",
+            ompLB * analysis_flags->metric_factor);
+    fprintf(of, "    OMP Communication Efficiency:   %6.3lf\n",
+            ompCommE * analysis_flags->metric_factor);
+    fprintf(of, "      OMP Serialisation Efficiency: %6.3lf\n",
+            ompSerE * analysis_flags->metric_factor);
+    fprintf(of, "      OMP Transfer Efficiency:      %6.3lf\n",
+            ompTE * analysis_flags->metric_factor);
+    fprintf(of, "-------------------------------------------\n");
 
-    std::cout << pop_string;
+#ifdef EE_CPT
+    fprintf(of, "\n-----------Energy metrics (PKG)------------\n");
+    fprintf(of, "Parallel Efficiency:                %6.3lf\n",
+            PE_e * analysis_flags->metric_factor);
+    fprintf(of, "  Load Balance:                     %6.3lf\n",
+            LB_e * analysis_flags->metric_factor);
+    fprintf(of, "  Communication Efficiency:         %6.3lf\n",
+            CommE_e * analysis_flags->metric_factor);
+    fprintf(of, "    Serialisation Efficiency:       %6.3lf\n",
+            SerE_e * analysis_flags->metric_factor);
+    fprintf(of, "    Transfer Efficiency:            %6.3lf\n",
+            TE_e * analysis_flags->metric_factor);
+//    fprintf(of, "  MPI Parallel Efficiency:          %6.3lf\n",
+//            mpiPE_e * analysis_flags->metric_factor);
+//    fprintf(of, "    MPI Load Balance:               %6.3lf\n",
+//            mpiLB_e * analysis_flags->metric_factor);
+//    fprintf(of, "    MPI Communication Efficiency:   %6.3lf\n",
+//            mpiCommE_e * analysis_flags->metric_factor);
+//    fprintf(of, "      MPI Serialisation Efficiency: %6.3lf\n",
+//            mpiSerE_e * analysis_flags->metric_factor);
+//    fprintf(of, "      MPI Transfer Efficiency:      %6.3lf\n",
+//            mpiTE_e * analysis_flags->metric_factor);
+    fprintf(of, "  OMP Parallel Efficiency:          %6.3lf\n",
+            ompPE_e * analysis_flags->metric_factor);
+    fprintf(of, "    OMP Load Balance:               %6.3lf\n",
+            ompLB_e * analysis_flags->metric_factor);
+    fprintf(of, "    OMP Communication Efficiency:   %6.3lf\n",
+            ompCommE_e * analysis_flags->metric_factor);
+    fprintf(of, "      OMP Serialisation Efficiency: %6.3lf\n",
+            ompSerE_e * analysis_flags->metric_factor);
+    fprintf(of, "      OMP Transfer Efficiency:      %6.3lf\n",
+            ompTE_e * analysis_flags->metric_factor);
+    fprintf(of, "-------------------------------------------\n");
+#endif
+    if (openedFile) {
+      fclose(of);
+    }
   }
 }
 
@@ -498,7 +617,7 @@ void OmpClockReset(SYNC_CLOCK *cv) {
   if (!analysis_flags->running)
     return;
   if (cv == nullptr)
-    std::cout << "NULL" << std::endl;
+    fprintf(stderr, "%s: unexpected NULL arg\n", __PRETTY_FUNCTION__);
   else {
     cv->useful_computation_thread.Reset(-1e50);
     cv->useful_computation_proc.Reset(-1e50);
@@ -530,8 +649,15 @@ void startTool(bool toolControl, ClockContext cc) {
     assert(thread_local_clock->outsideomp_critical.getTime() == 0);
     assert(thread_local_clock->outsideomp_proc.getTime() == 0);
 
+#if 0 && defined(USE_MPI)
+    if (useMpi) {
+      if (analysis_flags->barrier) {
+        PMPI_Barrier(MPI_COMM_WORLD);
+      }
+    }
+#endif
     if (analysis_flags->verbose)
-      printf("starting tool\n");
+      fprintf(analysis_flags->output, "starting tool\n");
     double time = getTime();
     analysis_flags->running = true;
     startMeasurement(time);
@@ -540,22 +666,34 @@ void startTool(bool toolControl, ClockContext cc) {
 }
 
 void stopTool() {
+#if 0 && defined(USE_MPI)
+  if (useMpi) {
+    if (analysis_flags->barrier) {
+      PMPI_Barrier(MPI_COMM_WORLD);
+    }
+  }
+#endif
   if (analysis_flags->running) {
     if (analysis_flags->verbose)
-      printf("ending tool\n");
+      fprintf(analysis_flags->output, "ending tool\n");
     double time = getTime();
     thread_local_clock->Stop(time, CLOCK_ALL, __func__);
     analysis_flags->running = false;
     stopMeasurement(time);
   }
+  if (analysis_flags->dump_on_stop) {
+    finishMeasurement();
+  }
 }
 
+#ifdef EE_CPT
 using MainFunc = int(*)(int, char**, char**);
 
 static MainFunc real_main = nullptr;
 static bool finalized = false;
 
 static int my_main(int argc, char** argv, char** envp) {
+
   int ret = real_main(argc, argv, envp);
 
   if (!finalized) {
@@ -587,3 +725,4 @@ int __libc_start_main(
 
   return orig_libc_start_main(my_main, argc, ubp_av, init, fini, rtld_fini, stack_end);
 }
+#endif

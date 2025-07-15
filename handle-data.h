@@ -1,10 +1,10 @@
 #ifndef HANDLE_DATA_H
 #define HANDLE_DATA_H 1
 
-#include <cstdint>
+#include <cassert>
 #include <functional>
-
-#include "ipc-data.h"
+#include <mpi.h>
+#include <stdlib.h>
 
 enum nbFunction {
   nbf_unknown = -1,
@@ -103,6 +103,14 @@ public:
   HandleData(HandleData &&o) noexcept { this->init(o.handle); }
   virtual void init(M group) { handle = group; }
   virtual void fini() {}
+
+  // define new/delete operator to avoid dependency to libstdc++
+  void *operator new(size_t size, void *ptr) { return ptr; }
+
+private:
+  // operator new/delete must never be called directly
+  void *operator new(size_t size) = delete;
+  void operator delete(void *p) = delete;
 };
 
 class alignas(64) CommData {
@@ -125,11 +133,27 @@ public:
   int getSize() { return size; }
   int getRank() { return rank; }
   MPI_Comm &getDupComm() { return dupComm; }
+
+  // define new/delete operator to avoid dependency to libstdc++
+  void *operator new(size_t size, void *ptr) { return ptr; }
+
+private:
+  void *operator new(size_t size) { // static_assert(false, "operator new must
+                                    // never be called directly");
+    assert(false && "operator new must never be called directly");
+    return malloc(size);
+  }
+  void operator delete(void *p) { // static_assert(false, "operator delete must
+                                  // never be called directly");
+    assert(false && "operator delete must never be called directly");
+  }
 };
 
 typedef enum {
   ISEND = 0,
   IRECV,
+  IMRECV,
+  MPROBE,
   ICOLL,
   IREDUCE,
   IALLREDUCE,
@@ -197,8 +221,10 @@ public:
 class alignas(64) RequestData : public ipcData {
   bool persistent{false};
   std::function<void(RequestData *)> startCallback{};
+  std::function<void(RequestData *)> cancelCallback{};
   std::function<void(RequestData *, MPI_Status *)> completionCallback{};
   bool freed{true};
+  bool cancelled{false};
 
 protected:
 public:
@@ -225,19 +251,28 @@ public:
     root = _root;
     persistent = _persistent;
     freed = false;
+    cancelled = false;
   }
 
-  void init(MPI_Request request, const void *rData = nullptr,
-            bool _persistent = false) {
+  template <typename M> void init(M request, bool _persistent = false) {
     persistent = _persistent;
-    handle = request;
+    handle = (MPI_Request)request;
     freed = false;
+    cancelled = false;
   }
 
   void start() {
     assert(!freed);
     if (startCallback) {
       startCallback(this);
+    }
+  }
+  void cancel() {
+    assert(!freed);
+    assert(!cancelled);
+    cancelled = true;
+    if (cancelCallback) {
+      cancelCallback(this);
     }
   }
   void complete(MPI_Status *status) {
@@ -252,21 +287,34 @@ public:
   }
   void fini() {
     handle = MPI_REQUEST_NULL;
+    pb_reqs[0] = MPI_REQUEST_NULL;
+    pb_reqs[1] = MPI_REQUEST_NULL;
     completionCallback = nullptr;
     startCallback = nullptr;
+    cancelCallback = nullptr;
     remote = -42;
     tag = -42;
     root = -42;
     kind = ISEND;
     freed = true;
+    cancelled = false;
   }
   bool isFreed() { return freed; }
   bool isPersistent() {
     assert(!freed);
     return persistent;
   }
+  bool isCancelled() {
+    bool ret = cancelled;
+    cancelled = false;
+    return ret;
+  }
   void setStartCallback(std::function<void(RequestData *)> sc) {
+    persistent = true;
     startCallback = sc;
+  }
+  void setCancelCallback(std::function<void(RequestData *)> cc) {
+    cancelCallback = cc;
   }
   void
   setCompletionCallback(std::function<void(RequestData *, MPI_Status *)> cc) {

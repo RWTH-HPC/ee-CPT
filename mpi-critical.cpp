@@ -12,7 +12,7 @@
 #include "ipc-data.h"
 #include "mpi-critical.h"
 
-std::vector<double> timeOffsets;
+Vector<double> timeOffsets;
 
 void MpiHappensAfter(ipcData &uc, int remote) { MpiHappensAfter(&uc, remote); }
 void MpiHappensAfter(ipcData *uc, int remote) {
@@ -39,6 +39,8 @@ ipcMetric *loadThreadTimers(ipcData *uc, int remote) {
 
 // completion callback function for wild-card recv
 void completePBWC(RequestData *uc, MPI_Status *status) {
+  if (uc->isCancelled())
+    return;
   assert(status->MPI_SOURCE >= 0);
   assert(status->MPI_TAG == uc->tag || MPI_ANY_TAG == uc->tag);
   assert(status->MPI_SOURCE == uc->remote || MPI_ANY_SOURCE == uc->remote);
@@ -56,28 +58,48 @@ void completePBHB(RequestData *uc, MPI_Status *status) {
     PMPI_Wait(uc->pb_reqs, MPI_STATUS_IGNORE);
   else
     PMPI_Waitall(2, uc->pb_reqs, MPI_STATUSES_IGNORE);
-  MpiHappensAfter(uc, uc->remote);
+  if (!uc->isCancelled())
+    MpiHappensAfter(uc, uc->remote);
 }
 
 // completion callback function without clock update
 void completePBnoHB(RequestData *uc, MPI_Status *status) {
+  uc->isCancelled();
   if (uc->pb_reqs[1] == MPI_REQUEST_NULL)
     PMPI_Wait(uc->pb_reqs, MPI_STATUS_IGNORE);
   else
     PMPI_Waitall(2, uc->pb_reqs, MPI_STATUSES_IGNORE);
+}
+
+// cancel callback function
+void cancelPB(RequestData *uc) {
+  if (uc->pb_reqs[0] != MPI_REQUEST_NULL)
+    PMPI_Cancel(uc->pb_reqs);
+  if (uc->pb_reqs[1] != MPI_REQUEST_NULL)
+    PMPI_Cancel(uc->pb_reqs + 1);
 }
 
 // completion callback function for persistent request with clock update
 void completePersPBHB(RequestData *uc, MPI_Status *status) {
+#if OnlyActivePB
+  if (!analysis_flags->running)
+    return;
+#endif
   if (uc->pb_reqs[1] == MPI_REQUEST_NULL)
     PMPI_Wait(uc->pb_reqs, MPI_STATUS_IGNORE);
   else
     PMPI_Waitall(2, uc->pb_reqs, MPI_STATUSES_IGNORE);
-  MpiHappensAfter(uc, uc->remote);
+  if (!uc->isCancelled())
+    MpiHappensAfter(uc, uc->remote);
 }
 
 // completion callback function for persistent request without clock update
 void completePersPBnoHB(RequestData *uc, MPI_Status *status) {
+  uc->isCancelled();
+#if OnlyActivePB
+  if (!analysis_flags->running)
+    return;
+#endif
   if (uc->pb_reqs[1] == MPI_REQUEST_NULL)
     PMPI_Wait(uc->pb_reqs, MPI_STATUS_IGNORE);
   else
@@ -86,12 +108,28 @@ void completePersPBnoHB(RequestData *uc, MPI_Status *status) {
 
 // start callback function for persistent request with clock update
 void startPersPBHB(RequestData *uc) {
+#if OnlyActivePB
+  if (!analysis_flags->running)
+    return;
+#endif
   loadThreadTimers(uc);
-  PMPI_Startall(2, uc->pb_reqs);
+  if (uc->pb_reqs[1] == MPI_REQUEST_NULL)
+    PMPI_Start(uc->pb_reqs);
+  else
+    PMPI_Startall(2, uc->pb_reqs);
 }
 
 // start callback function for persistent request without clock update
-void startPersPBnoHB(RequestData *uc) { PMPI_Startall(2, uc->pb_reqs); }
+void startPersPBnoHB(RequestData *uc) {
+#if OnlyActivePB
+  if (!analysis_flags->running)
+    return;
+#endif
+  if (uc->pb_reqs[1] == MPI_REQUEST_NULL)
+    PMPI_Start(uc->pb_reqs);
+  else
+    PMPI_Startall(2, uc->pb_reqs);
+}
 
 void init_timer_offsets() {
   auto cw_dup_data = cf.findData(MPI_COMM_WORLD);
@@ -100,12 +138,12 @@ void init_timer_offsets() {
 
 // build offset table
 #define NTIMES 19
-  std::vector<double> localTimes, allTimes{NTIMES, 0};
+  Vector<double> localTimes, allTimes;
   double localTime, endTime, remoteTime;
 
-  timeOffsets.resize(size);
-  localTimes.resize(NTIMES);
-  allTimes.resize(size * NTIMES);
+  timeOffsets.Resize(size);
+  localTimes.Resize(NTIMES);
+  allTimes.Resize(size * NTIMES);
 
   for (int i = 0; i < NTIMES; i++) {
     if (rank == 0) {
@@ -131,17 +169,16 @@ void init_timer_offsets() {
       timeOffsets[i] = allTimes[i * NTIMES + NTIMES / 2];
     }
   }
-  PMPI_Bcast(timeOffsets.data(), size, MPI_DOUBLE, 0, cw_dup);
+  PMPI_Bcast(timeOffsets.begin(), size, MPI_DOUBLE, 0, cw_dup);
   localTimeOffset = localTime = timeOffsets[rank];
-  if (rank == 0 && analysis_flags->verbose)
+  if (rank == 0 && analysis_flags->verbose) {
     printf("Timer Offsets:");
-  for (auto &v : timeOffsets) {
-    v -= localTime;
-    if (rank == 0 && analysis_flags->verbose)
+    for (auto &v : timeOffsets) {
+      v -= localTime;
       printf("%lf, ", v);
-  }
-  if (rank == 0 && analysis_flags->verbose)
+    }
     printf("\n");
+  }
 }
 
 void init_processes(mpiTimer &mt) {
@@ -169,8 +206,6 @@ extern "C" {
 
 int MPI_Finalize(void) {
   mpiTimer mt{false, __func__};
-  if (critical_ompt_finalize_tool)
-    critical_ompt_finalize_tool();
   thread_local_clock->assertUCStopped(true);
   thread_local_clock->assertMpiStopped(true);
   ipcData max_uc;
@@ -195,6 +230,8 @@ int MPI_Finalize(void) {
 
 int MPI_Pcontrol(const int level, ...) {
   if (level == 1) {
+    if (analysis_flags->barrier)
+      PMPI_Barrier(cf.findData(MPI_COMM_WORLD)->getDupComm());
     startTool();
   } else if (level == 0) {
     stopTool();

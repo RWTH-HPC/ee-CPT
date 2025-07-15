@@ -1,48 +1,27 @@
-#ifndef NOTOOL
-
 #ifndef TRACKING_H
 #define TRACKING_H
 
+#include "criticalPath.h"
+#include "errorhandler.h"
 #include <assert.h>
 #include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
-#include <functional>
-#include <list>
-#include <map>
+#include "containers.h"
 #include <mutex>
 #include <shared_mutex>
-#include <unordered_map>
-#include <vector>
 
 // critical path tool only needs comm and request tracking
 #define HANDLE_COMM 1
 #define HANDLE_REQUEST 1
+#define HANDLE_MESSAGE 1
 // use memory management for tool data
 #define REAL_DATAPOOL 1
-#define USE_ERRHANDLER 1
 
 #ifdef __cplusplus
 #define _EXTERN_C_ extern "C"
-#endif
-
-#ifdef USE_ERRHANDLER
-#define errHandlerComm(c) registerErrHandler(*c)
-void createErrHandler();
-void registerErrHandler(MPI_Comm comm);
-#else
-#define errHandlerComm(c) (void)c
-#endif
-
-
-#ifdef HANDLE_OP
-#define preOp(o) o = of.getHandle(o)
-#define postOp(o) *o = of.newHandle(*o)
-#else
-#define preOp(o) (void)o
-#define postOp(o) (void)o
 #endif
 
 #ifdef HANDLE_WIN
@@ -51,14 +30,6 @@ void registerErrHandler(MPI_Comm comm);
 #else
 #define preWin(w) (void)w
 #define postWin(w) (void)w
-#endif
-
-#ifdef HANDLE_TYPE
-#define preType(t) t = tf.getHandle(t)
-#define postType(t) *(t) = tf.newHandle(*(t))
-#else
-#define preType(t) (void)t
-#define postType(t) (void)t
 #endif
 
 #ifdef HANDLE_FILE
@@ -77,20 +48,20 @@ void registerErrHandler(MPI_Comm comm);
 #define postComm(c) (void)c
 #endif
 
-#ifdef HANDLE_GROUP
-#define preGroup(g) g = gf.getHandle(g)
-#define postGroup(g) *g = gf.newHandle(*g)
-#else
-#define preGroup(g) (void)g
-#define postGroup(g) (void)g
-#endif
-
 #if defined(HAVE_SESSION) && defined(HANDLE_SESSION)
 #define preSession(s) s = sf.getHandle(s)
 #define postSession(s) *s = sf.newHandle(*s)
 #else
 #define preSession(s) (void)s
 #define postSession(s) (void)s
+#endif
+
+#ifdef HANDLE_MESSAGE
+#define preMessage(m) m = mf.getHandle(m)
+#define postMessage(m) *m = mf.newHandle(*m)
+#else
+#define preMessage(m) (void)m
+#define postMessage(m) (void)m
 #endif
 
 #ifdef HANDLE_REQUEST
@@ -102,25 +73,24 @@ void registerErrHandler(MPI_Comm comm);
 #endif
 
 enum toolDataEnum {
-  toolOpData,
   toolWinData,
-  toolTypeData,
   toolFileData,
   toolCommData,
-  toolGroupData,
   toolSessionData,
+  toolMessageData,
   toolRequestData
 };
 
 #include "handle-data.h"
+using namespace __otfcpt;
 
 // Abstract interface of the HandleFactor
-template <typename M, typename T> class AbstractHandleFactory {
+template <typename M, typename T, auto E> class AbstractHandleFactory {
 protected:
-  std::unordered_map<M, T> predefHandles{};
+  CompactHashMap<M, T> predefHandles{};
   virtual bool isPredefined(M handle) { return handle == T::nullHandle; }
   virtual T *findPredefinedData(M handle) {
-    auto iter = predefHandles.find(handle);
+    auto iter = predefHandles.Find(handle);
     if (iter == predefHandles.end())
       return nullptr;
     return &(iter->second);
@@ -130,12 +100,13 @@ public:
   virtual M newHandle(M &handle) = 0;
   virtual M newHandle(M &handle, T *data) = 0;
   virtual M freeHandle(M handle) = 0;
+  virtual T *detachHandle(M handle) = 0;
   virtual T *findData(M handle) = 0;
   virtual T *newData() = 0;
   virtual M &getHandle(M &handle) = 0;
   virtual M &getHandleLocked(M &handle) = 0;
   virtual std::shared_lock<std::shared_mutex> getSharedLock() = 0;
-  virtual ~AbstractHandleFactory<M, T>(){};
+  virtual ~AbstractHandleFactory(){};
   virtual void initPredefined() {
     predefHandles[T::nullHandle].init(T::nullHandle);
   }
@@ -143,11 +114,17 @@ public:
 
 // Abstract interface of the RequestFactor
 class AbstractRequestFactory
-    : public virtual AbstractHandleFactory<MPI_Request, RequestData> {
+    : public virtual AbstractHandleFactory<MPI_Request, RequestData,
+                                           toolRequestData> {
 public:
   virtual MPI_Request newRequest(MPI_Request req, bool persistent = false) = 0;
+  virtual MPI_Request newRequest(MPI_Request req, RequestData *data,
+                                 bool persistent = false) = 0;
   virtual MPI_Request completeRequest(MPI_Request req, MPI_Status *status) = 0;
+  virtual MPI_Request completeRequest(MPI_Request req, MPI_Request mpi_req,
+                                      MPI_Status *status) = 0;
   virtual MPI_Request startRequest(MPI_Request req) = 0;
+  virtual MPI_Request cancelRequest(MPI_Request req) = 0;
   virtual ~AbstractRequestFactory(){};
 };
 
@@ -156,30 +133,30 @@ public:
 template <typename M, typename T> class DataPool {
 private:
   mutable std::shared_mutex DPMutex{};
-  std::vector<T *> dataPointer{};
-  std::list<void *> memory;
+  Vector<T *> dataPointer{};
+  Vector<void *> memory;
   virtual void newDatas() {
     assert(sizeof(T) % 64 == 0);
     int ndatas = 4096 / sizeof(T);
     char *datas = (char *)malloc(ndatas * sizeof(T));
-    memory.push_back(datas);
+    memory.PushBack(datas);
     for (int i = 0; i < ndatas; i++) {
-      dataPointer.push_back(new (datas + i * sizeof(T)) T());
+      dataPointer.PushBack(new (datas + i * sizeof(T)) T());
     }
   }
 
 public:
   virtual T *getData() {
     std::unique_lock<std::shared_mutex> lock(DPMutex);
-    if (dataPointer.empty())
+    if (dataPointer.Empty())
       newDatas();
-    T *ret = dataPointer.back();
-    dataPointer.pop_back();
+    T *ret = dataPointer.Back();
+    dataPointer.PopBack();
     return ret;
   }
   virtual void returnData(T *data) {
     std::unique_lock<std::shared_mutex> lock(DPMutex);
-    dataPointer.emplace_back(data);
+    dataPointer.PushBack(data);
   }
   virtual ~DataPool() {
     for (auto i : this->dataPointer)
@@ -189,6 +166,9 @@ public:
       if (i)
         free(i);
   }
+  void *operator new(size_t size) { return malloc(size); }
+
+  void operator delete(void *p) { free(p); }
 };
 #else
 // No memory management for ToolData, just use new/delete
@@ -201,7 +181,8 @@ public:
 
 // General template for HandleFactory / RequestFactory
 // should not be instanciated
-template <typename M, typename T, typename D> class HandleFactory {
+template <typename M, typename T, typename D, auto E>
+class HandleFactory : public virtual AbstractHandleFactory<M, T, E> {
   // Instanciating the primary class should fail because of the private default
   // constructor
   HandleFactory() { /*static_assert(false, "primary template of HandleFactory
@@ -216,244 +197,10 @@ template <typename D> class RequestFactoryInst {
   }
 };
 
-// Specialized template of HandleFactory using nested list to handle duplicate
-// handles
-template <typename M, typename T>
-class HandleFactory<M, T, std::multimap<M, T *>>
-    : public virtual AbstractHandleFactory<M, T>, public DataPool<M, T> {
-protected:
-  mutable std::shared_mutex MapMutex{};
-  std::unordered_map<M, std::list<T *>> handleMap{};
-
-public:
-  T *newData() { return this->getData(); }
-  M newHandle(M &handle) {
-    if (this->isPredefined(handle))
-      return handle;
-    T *ret = this->getData();
-    return newHandle(handle, ret);
-  }
-  M newHandle(M &handle, T *ret) {
-    ret->init(handle);
-    {
-      std::unique_lock<std::shared_mutex> lock(MapMutex);
-      auto retEmplace = handleMap.emplace(handle, std::list<T *>{});
-      retEmplace.first->second.emplace_back(ret);
-    }
-    return handle;
-  }
-  M freeHandle(M handle) {
-    if (this->isPredefined(handle))
-      return handle;
-    T *rData;
-    {
-      std::unique_lock<std::shared_mutex> lock(MapMutex);
-      auto hList = handleMap[handle];
-      rData = hList.front();
-      hList.pop_front();
-      if (hList.empty())
-        handleMap.erase(handle);
-    }
-    rData->fini();
-    this->returnData(rData);
-    return T::nullHandle;
-  }
-  T *findData(M handle) {
-    T *ret = this->findPredefinedData(handle);
-    if (ret != nullptr)
-      return ret;
-    std::shared_lock<std::shared_mutex> lock(MapMutex);
-    return handleMap[handle].front();
-  }
-  M &getHandle(M &handle) { return handle; }
-  M &getHandleLocked(M &handle) { return handle; }
-  std::shared_lock<std::shared_mutex> getSharedLock() {
-    return std::shared_lock<std::shared_mutex>{MapMutex, std::defer_lock};
-  }
-  virtual ~HandleFactory<M, T, std::multimap<M, T *>>() {}
-};
-
-// Specialized template of RequestFactory using nested list to handle duplicate
-// handles
-template <>
-class RequestFactoryInst<std::multimap<MPI_Request, RequestData *>>
-    : public HandleFactory<MPI_Request, RequestData,
-                           std::multimap<MPI_Request, RequestData *>>,
-      public AbstractRequestFactory {
-  template <typename D>
-  MPI_Request _newRequest(MPI_Request req, D &reqData, bool persistent) {
-    if (req == MPI_REQUEST_NULL)
-      return MPI_REQUEST_NULL;
-    RequestData *ret = this->getData();
-    {
-      std::unique_lock<std::shared_mutex> lock(MapMutex);
-      handleMap[req].emplace_back(ret);
-    }
-    ret->init(req, reqData, persistent);
-    assert(!ret->isFreed());
-    return req;
-  }
-
-public:
-  // get data from the pool
-  MPI_Request newRequest(MPI_Request req, bool persistent) {
-    const void *reqData = nullptr;
-    return _newRequest(req, reqData, persistent);
-  }
-
-  // returning to the datapool using lock
-  MPI_Request completeRequest(MPI_Request req, MPI_Status *status) {
-    if (req == MPI_REQUEST_NULL)
-      return MPI_REQUEST_NULL;
-    RequestData *rData;
-    {
-      std::unique_lock<std::shared_mutex> lock(MapMutex);
-      rData = handleMap[req].front();
-      if (!rData->isPersistent()) {
-        handleMap[req].pop_front();
-        if (handleMap[req].empty())
-          handleMap.erase(req);
-      }
-    }
-    if (rData->isPersistent()) {
-      rData->complete(status);
-      return req;
-    }
-    rData->fini(status);
-    this->returnData(rData);
-    return MPI_REQUEST_NULL;
-  }
-  MPI_Request startRequest(MPI_Request req) {
-    if (req == MPI_REQUEST_NULL)
-      return MPI_REQUEST_NULL;
-    RequestData *ret;
-    {
-      std::shared_lock<std::shared_mutex> lock(MapMutex);
-      ret = handleMap[req].front();
-    }
-    assert(ret->isPersistent());
-    ret->start();
-    return req;
-  }
-};
-
-// Specialized template of HandleFactory using a simple map, fails with
-// duplicate handles
-template <typename M, typename T>
-class HandleFactory<M, T, std::map<M, T *>>
-    : public virtual AbstractHandleFactory<M, T>, public DataPool<M, T> {
-protected:
-  mutable std::shared_mutex MapMutex{};
-  std::unordered_map<M, T *> handleMap{};
-
-public:
-  T *newData() { return this->getData(); }
-  M newHandle(M &handle) {
-    if (this->isPredefined(handle))
-      return handle;
-    T *ret = this->getData();
-    return newHandle(handle, ret);
-  }
-  M newHandle(M &handle, T *ret) {
-    {
-      std::unique_lock<std::shared_mutex> lock(MapMutex);
-      auto retEmplace = handleMap.emplace(handle, ret);
-    }
-    ret->init(handle);
-    return handle;
-  }
-  // returning to the datapool using lock
-  M freeHandle(M handle) {
-    if (this->isPredefined(handle))
-      return T::nullHandle;
-    T *rData;
-    {
-      std::unique_lock<std::shared_mutex> lock(MapMutex);
-      rData = handleMap[handle];
-      handleMap.erase(handle);
-    }
-    rData->fini();
-    this->returnData(rData);
-    return T::nullHandle;
-  }
-  T *findData(M handle) {
-    T *ret = this->findPredefinedData(handle);
-    if (ret != nullptr)
-      return ret;
-    std::shared_lock<std::shared_mutex> lock(MapMutex);
-    return handleMap[handle];
-  }
-  M &getHandle(M &handle) { return handle; }
-  M &getHandleLocked(M &handle) { return handle; }
-  std::shared_lock<std::shared_mutex> getSharedLock() {
-    return std::shared_lock<std::shared_mutex>{MapMutex, std::defer_lock};
-  }
-  virtual ~HandleFactory<M, T, std::map<M, T *>>() {}
-};
-
-// Specialized template of RequestFactory using a simple map, fails with
-// duplicate handles
-template <>
-class RequestFactoryInst<std::map<MPI_Request, RequestData *>>
-    : public HandleFactory<MPI_Request, RequestData,
-                           std::map<MPI_Request, RequestData *>>,
-      public AbstractRequestFactory {
-  template <typename D>
-  MPI_Request _newRequest(MPI_Request req, D &reqData, bool persistent) {
-    if (req == MPI_REQUEST_NULL)
-      return MPI_REQUEST_NULL;
-    RequestData *ret = this->getData();
-    ret->init(req, reqData, persistent);
-    {
-      std::unique_lock<std::shared_mutex> lock(MapMutex);
-      auto retEmplace = handleMap.emplace(req, ret);
-      assert(retEmplace.second);
-    }
-    return req;
-  }
-
-public:
-  // get data from the pool
-  MPI_Request newRequest(MPI_Request req, bool persistent) {
-    const void *reqData = nullptr;
-    return _newRequest(req, reqData, persistent);
-  }
-  MPI_Request completeRequest(MPI_Request req, MPI_Status *status) {
-    if (req == MPI_REQUEST_NULL)
-      return MPI_REQUEST_NULL;
-    RequestData *rData;
-    {
-      std::unique_lock<std::shared_mutex> lock(MapMutex);
-      rData = handleMap[req];
-      if (!rData->isPersistent())
-        handleMap.erase(req);
-    }
-    if (rData->isPersistent()) {
-      rData->complete(status);
-      return req;
-    }
-    rData->fini(status);
-    this->returnData(rData);
-    return MPI_REQUEST_NULL;
-  }
-  MPI_Request startRequest(MPI_Request req) {
-    if (req == MPI_REQUEST_NULL)
-      return MPI_REQUEST_NULL;
-    RequestData *ret;
-    {
-      std::shared_lock<std::shared_mutex> lock(MapMutex);
-      ret = handleMap[req];
-    }
-    assert(ret->isPersistent());
-    ret->start();
-    return req;
-  }
-};
-
 // Specialized template of HandleFactory for pointer-type handles
-template <typename M, typename T, typename MI>
-class HandleFactory<M, T, MI *> : public virtual AbstractHandleFactory<M, T>,
-                                  public DataPool<M, T> {
+template <typename M, typename T, typename MI, auto E>
+class HandleFactory<M, T, MI *, E>
+    : public virtual AbstractHandleFactory<M, T, E>, public DataPool<M, T> {
 protected:
   mutable std::shared_mutex DummyMutex{};
 
@@ -471,10 +218,14 @@ public:
   }
   M freeHandle(M handle) {
     if (this->isPredefined(handle))
-      return T::nullHandle;
+      return (M)T::nullHandle;
     ((T *)(uintptr_t)(handle))->fini();
     this->returnData((T *)(uintptr_t)(handle));
-    return T::nullHandle;
+    return (M)T::nullHandle;
+  }
+  T *detachHandle(M handle) {
+    assert (!this->isPredefined(handle));
+    return (T *)(uintptr_t)(handle);
   }
   T *findData(M handle) {
     T *ret = this->findPredefinedData(handle);
@@ -485,40 +236,48 @@ public:
   M &getHandle(M &handle) {
     if (this->isPredefined(handle))
       return handle;
-    return ((T *)(uintptr_t)(handle))->handle;
+    return (M &)(((T *)(uintptr_t)(handle))->handle);
   }
   M &getHandleLocked(M &handle) {
     if (this->isPredefined(handle))
       return handle;
-    return ((T *)(uintptr_t)(handle))->handle;
+    return (M &)(((T *)(uintptr_t)(handle))->handle);
   }
   std::shared_lock<std::shared_mutex> getSharedLock() {
     return std::shared_lock<std::shared_mutex>{DummyMutex, std::defer_lock};
   }
-  virtual ~HandleFactory<M, T, MI *>() {}
+  virtual ~HandleFactory() {}
 };
 
 // Specialized template of RequestFactory for pointer-type handles
 template <typename MI>
 class RequestFactoryInst<MI *>
-    : public HandleFactory<MPI_Request, RequestData, MI *>,
+    : public HandleFactory<MPI_Request, RequestData, MI *, toolRequestData>,
       public AbstractRequestFactory {
-  template <typename D>
-  MPI_Request _newRequest(MPI_Request req, D &reqData, bool persistent) {
+  MPI_Request _newRequest(MPI_Request req, bool persistent) {
     if (req == MPI_REQUEST_NULL)
       return MPI_REQUEST_NULL;
     RequestData *ret = this->getData();
-    ret->init(req, reqData, persistent);
+    ret->init(req, persistent);
     return (MPI_Request)(uintptr_t)ret;
   }
 
 public:
   // get data from the pool
   MPI_Request newRequest(MPI_Request req, bool persistent) {
-    const void *reqData = nullptr;
-    return _newRequest(req, reqData, persistent);
+    return _newRequest(req, persistent);
   }
 
+  MPI_Request newRequest(MPI_Request req, RequestData *data, bool persistent) {
+    data->init(req, persistent);
+    return (MPI_Request)(uintptr_t)data;
+  }
+
+  MPI_Request completeRequest(MPI_Request req, MPI_Request mpi_req,
+                              MPI_Status *status) {
+    ((RequestData *)(uintptr_t)(req))->handle = mpi_req;
+    return completeRequest(req, status);
+  }
   MPI_Request completeRequest(MPI_Request req, MPI_Status *status) {
     if (req == MPI_REQUEST_NULL)
       return MPI_REQUEST_NULL;
@@ -538,33 +297,40 @@ public:
     ret->start();
     return ret->handle;
   }
+  MPI_Request cancelRequest(MPI_Request req) {
+    if (req == MPI_REQUEST_NULL)
+      return MPI_REQUEST_NULL;
+    RequestData *ret = ((RequestData *)(uintptr_t)(req));
+    ret->cancel();
+    return req;
+  }
 };
 
 // Specialized template of HandleFactory for int-type handles
-template <typename M, typename T>
-class HandleFactory<M, T, int> : public virtual AbstractHandleFactory<M, T>,
-                                 public DataPool<M, T> {
+template <typename M, typename T, auto E>
+class HandleFactory<M, T, int, E>
+    : public virtual AbstractHandleFactory<M, T, E>, public DataPool<M, T> {
 protected:
   mutable std::shared_mutex DTMutex{};
   mutable std::shared_mutex AHMutex{};
-  std::vector<T *> dataTable{};
-  std::vector<M> availableHandles{};
+  Vector<T *> dataTable{};
+  Vector<M> availableHandles{};
 
   void newAH() {
     int ndatas = 4096 / 64;
-    size_t oldSize = dataTable.size(), newSize = oldSize + ndatas;
+    size_t oldSize = dataTable.Size(), newSize = oldSize + ndatas;
     {
       // Only the resize actually modifies the vector and
       // can lead to a reallocation of the elements
       std::unique_lock<std::shared_mutex> lock(DTMutex);
-      dataTable.resize(newSize);
+      dataTable.Resize(newSize);
     }
     // Getting the lock here is not necessary:
     // unique_lock can only be taken while having unique AHMutex
     // std::shared_lock<std::shared_mutex> lock(DTMutex);
     for (size_t i = oldSize, j = 0; i < newSize; i++, j++) {
       dataTable[i] = nullptr;
-      availableHandles.emplace_back((M)(i));
+      availableHandles.PushBack((M)(i));
     }
   }
 
@@ -580,10 +346,10 @@ public:
     M ret;
     {
       std::unique_lock<std::shared_mutex> lock(AHMutex);
-      if (availableHandles.empty())
+      if (availableHandles.Empty())
         newAH();
-      ret = availableHandles.back();
-      availableHandles.pop_back();
+      ret = availableHandles.Back();
+      availableHandles.PopBack();
       // Getting the lock here is not necessary:
       // unique_lock can only be taken while having unique AHMutex
       // std::shared_lock<std::shared_mutex> lock(DTMutex);
@@ -600,11 +366,21 @@ public:
     {
       std::unique_lock<std::shared_mutex> lock(AHMutex);
       ret = dataTable[(size_t)(handle)];
-      availableHandles.emplace_back(handle);
+      availableHandles.PushBack(handle);
     }
     ret->fini();
     this->returnData(ret);
     return T::nullHandle;
+  }
+  T *detachHandle(M handle) {
+    assert (!this->isPredefined(handle));
+    T *ret;
+    {
+      std::unique_lock<std::shared_mutex> lock(AHMutex);
+      ret = dataTable[(size_t)(handle)];
+      availableHandles.PushBack(handle);
+    }
+    return ret;
   }
   T *findData(M handle) {
     T *ret = this->findPredefinedData(handle);
@@ -627,49 +403,48 @@ public:
   std::shared_lock<std::shared_mutex> getSharedLock() {
     return std::shared_lock<std::shared_mutex>{DTMutex};
   }
-  virtual ~HandleFactory<M, T, int>() {}
+  virtual ~HandleFactory() {}
 };
 
 // Specialized template of RequestFactory for int-type handles
 template <>
 class RequestFactoryInst<int>
-    : public HandleFactory<MPI_Request, RequestData, int>,
+    : public HandleFactory<MPI_Request, RequestData, int, toolRequestData>,
       public AbstractRequestFactory {
-  template <typename D>
-  MPI_Request _newRequest(MPI_Request req, D &reqData, bool persistent) {
+  MPI_Request _newRequest(MPI_Request req, bool persistent) {
     if (req == MPI_REQUEST_NULL)
       return MPI_REQUEST_NULL;
     MPI_Request ret;
     RequestData *dp = this->getData();
     {
       std::unique_lock<std::shared_mutex> lock(AHMutex);
-      if (availableHandles.empty())
+      if (availableHandles.Empty())
         newAH();
-      ret = availableHandles.back();
-      availableHandles.pop_back();
+      ret = availableHandles.Back();
+      availableHandles.PopBack();
       dataTable[(size_t)(ret)] = dp;
     }
-    dp->init(req, reqData, persistent);
+    dp->init(req, persistent);
     return ret;
   }
 
 public:
   // get data from the pool
-  MPI_Request newRequest(MPI_Request req, bool persistent, RequestData *data) {
+  MPI_Request newRequest(MPI_Request req, RequestData *data, bool persistent) {
     if (req == MPI_REQUEST_NULL)
       return MPI_REQUEST_NULL;
+    data->init(req, persistent);
     MPI_Request ret;
     std::unique_lock<std::shared_mutex> lock(AHMutex);
-    if (availableHandles.empty())
+    if (availableHandles.Empty())
       newAH();
-    ret = availableHandles.back();
-    availableHandles.pop_back();
+    ret = availableHandles.Back();
+    availableHandles.PopBack();
     dataTable[(size_t)(ret)] = data;
     return ret;
   }
   MPI_Request newRequest(MPI_Request req, bool persistent) {
-    const void *reqData = nullptr;
-    return _newRequest(req, reqData, persistent);
+    return _newRequest(req, persistent);
   }
 
   // returning to the datapool using lock
@@ -683,9 +458,32 @@ public:
       ret = dataTable[(size_t)(req)];
       persistent = ret->isPersistent();
       if (!persistent) {
-        availableHandles.emplace_back(req);
+        availableHandles.PushBack(req);
       }
     }
+    if (persistent) {
+      ret->complete(status);
+      return req;
+    }
+    ret->fini(status);
+    this->returnData(ret);
+    return MPI_REQUEST_NULL;
+  }
+  MPI_Request completeRequest(MPI_Request req, MPI_Request mpi_req,
+                              MPI_Status *status) {
+    if (req == MPI_REQUEST_NULL)
+      return MPI_REQUEST_NULL;
+    RequestData *ret;
+    bool persistent{false};
+    {
+      std::unique_lock<std::shared_mutex> lock(AHMutex);
+      ret = dataTable[(size_t)(req)];
+      persistent = ret->isPersistent();
+      if (!persistent) {
+        availableHandles.PushBack(req);
+      }
+    }
+    ret->handle = mpi_req;
     if (persistent) {
       ret->complete(status);
       return req;
@@ -706,108 +504,76 @@ public:
     ret->start();
     return ret->handle;
   }
+  MPI_Request cancelRequest(MPI_Request req) {
+    if (req == MPI_REQUEST_NULL)
+      return MPI_REQUEST_NULL;
+    RequestData *ret;
+    {
+      std::shared_lock<std::shared_mutex> lock(DTMutex);
+      ret = dataTable[(size_t)(req)];
+    }
+    ret->cancel();
+    return req;
+  }
 };
 
-using OpData = HandleData<MPI_Op, toolOpData>;
 using WinData = HandleData<MPI_Win, toolWinData>;
-using TypeData = HandleData<MPI_Datatype, toolTypeData>;
 using FileData = HandleData<MPI_File, toolFileData>;
-// using CommData = HandleData<MPI_Comm, toolCommData>;
-using GroupData = HandleData<MPI_Group, toolGroupData>;
+using MessageData = RequestData;
 #ifdef HAVE_SESSION
 using SessionData = HandleData<MPI_Session, toolSessionData>;
 #endif
 
-using OpFactory = HandleFactory<MPI_Op, OpData, MPI_Op>;
-using MapListOpFactory =
-    HandleFactory<MPI_Op, OpData, std::multimap<MPI_Op, OpData *>>;
+using WinFactory = HandleFactory<MPI_Win, WinData, MPI_Win, toolWinData>;
 
-using WinFactory = HandleFactory<MPI_Win, WinData, MPI_Win>;
-using MapListWinFactory =
-    HandleFactory<MPI_Win, WinData, std::multimap<MPI_Win, WinData *>>;
+using FileFactory = HandleFactory<MPI_File, FileData, MPI_File, toolFileData>;
 
-using TypeFactory = HandleFactory<MPI_Datatype, TypeData, MPI_Datatype>;
-using MapListTypeFactory =
-    HandleFactory<MPI_Datatype, TypeData,
-                  std::multimap<MPI_Datatype, TypeData *>>;
-
-using FileFactory = HandleFactory<MPI_File, FileData, MPI_File>;
-using MapListFileFactory =
-    HandleFactory<MPI_File, FileData, std::multimap<MPI_File, FileData *>>;
-
-using CommFactory = HandleFactory<MPI_Comm, CommData, MPI_Comm>;
-using MapListCommFactory =
-    HandleFactory<MPI_Comm, CommData, std::multimap<MPI_Comm, CommData *>>;
+using CommFactory = HandleFactory<MPI_Comm, CommData, MPI_Comm, toolCommData>;
 
 #ifdef HAVE_SESSION
-using SessionFactory = HandleFactory<MPI_Session, SessionData, MPI_Session>;
-using MapListSessionFactory =
-    HandleFactory<MPI_Session, SessionData,
-                  std::multimap<MPI_Session, SessionData *>>;
+using SessionFactory =
+    HandleFactory<MPI_Session, SessionData, MPI_Session, toolSessionData>;
 #endif
 
-using GroupFactory = HandleFactory<MPI_Group, GroupData, MPI_Group>;
-using MapListGroupFactory =
-    HandleFactory<MPI_Group, GroupData, std::multimap<MPI_Group, GroupData *>>;
+using MessageFactory =
+    HandleFactory<MPI_Message, MessageData, MPI_Message, toolMessageData>;
 
 using RequestFactory = RequestFactoryInst<MPI_Request>;
-using MapListRequestFactory =
-    RequestFactoryInst<std::multimap<MPI_Request, RequestData *>>;
 
-#ifdef HANDLE_OP
-template <> void AbstractHandleFactory<MPI_Op, OpData>::initPredefined() {
-  static_assert(false, "HandleFactory<MPI_Op, OpData>::initPredefined not yet "
-                       "implemented, but requested");
-}
-extern OpFactory of;
-extern MapListOpFactory mof;
-#endif
 #ifdef HANDLE_WIN
 extern WinFactory wf;
-extern MapListWinFactory mwf;
-#endif
-#ifdef HANDLE_TYPE
-template <>
-void AbstractHandleFactory<MPI_Datatype, TypeData>::initPredefined() {
-  static_assert(false, "HandleFactory<MPI_Datatype, TypeData>::initPredefined "
-                       "not yet implemented, but requested");
-}
-extern TypeFactory tf;
-extern MapListTypeFactory mtf;
 #endif
 #ifdef HANDLE_FILE
 extern FileFactory ff;
-extern MapListFileFactory mff;
 #endif
 #ifdef HANDLE_COMM
 template <>
-bool AbstractHandleFactory<MPI_Comm, CommData>::isPredefined(MPI_Comm handle);
+bool AbstractHandleFactory<MPI_Comm, CommData, toolCommData>::isPredefined(
+    MPI_Comm handle);
 
-template <> void AbstractHandleFactory<MPI_Comm, CommData>::initPredefined();
+template <>
+void AbstractHandleFactory<MPI_Comm, CommData, toolCommData>::initPredefined();
 
 extern CommFactory cf;
-extern MapListCommFactory mcf;
 #endif
-#ifdef HANDLE_GROUP
+#ifdef HANDLE_MESSAGE
 template <>
-bool AbstractHandleFactory<MPI_Group, GroupData>::isPredefined(
-    MPI_Group handle);
+bool AbstractHandleFactory<MPI_Message, MessageData,
+                           toolMessageData>::isPredefined(MPI_Message handle);
 
-template <> void AbstractHandleFactory<MPI_Group, GroupData>::initPredefined();
+template <>
+void AbstractHandleFactory<MPI_Message, MessageData,
+                           toolMessageData>::initPredefined();
 
-extern GroupFactory gf;
-extern MapListGroupFactory mgf;
+extern MessageFactory mf;
 #endif
 #ifdef HANDLE_REQUEST
 extern RequestFactory rf;
-extern MapListRequestFactory mrf;
 #endif
 #if defined(HAVE_SESSION) && defined(HANDLE_SESSION)
 extern SessionFactory sf;
-extern MapListSessionFactory msf;
 #elif !defined(HAVE_SESSION)
 typedef int MPI_Session;
 #endif
 
-#endif
 #endif

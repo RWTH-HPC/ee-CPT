@@ -4,14 +4,12 @@
 #include "likwidHandler.h"
 #include <iostream>
 
-#ifdef LIKWID
 #include "likwid.h"
 #define MSR_PKG_ENERGY_STATUS           0x611
 #define MSR_PP0_ENERGY_STATUS           0x639
 #define MSR_PP1_ENERGY_STATUS           0x641
 #define MSR_DRAM_ENERGY_STATUS          0x619
 #define MSR_PLATFORM_ENERGY_STATUS      0x64D
-#endif
 
 int is_rapl_available = 0;
 double energy_unit = 0.000061;

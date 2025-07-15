@@ -18,6 +18,8 @@ void completePBHB(RequestData *uc, MPI_Status *status);
 void completePersPBHB(RequestData *uc, MPI_Status *status);
 void startPersPBHB(RequestData *uc);
 
+void cancelPB(RequestData *uc);
+
 void completePBnoHB(RequestData *uc, MPI_Status *status);
 void completePersPBnoHB(RequestData *uc, MPI_Status *status);
 void startPersPBnoHB(RequestData *uc);
@@ -56,14 +58,14 @@ struct mpiIcollBcastPBImpl {
   int rank;
 
   mpiIcollBcastPBImpl(MPI_Comm comm, MPI_Request *request, int root) {
+    rData = rf.newData();
+    send_req = request;
 #if OnlyActivePB
     if (!analysis_flags->running)
       return;
 #endif
     auto cData = cf.findData(comm);
     rank = cData->getRank();
-    send_req = request;
-    rData = rf.newData();
 
     if (root == rank)
       loadThreadTimers(rData, REF_RANK);
@@ -71,12 +73,13 @@ struct mpiIcollBcastPBImpl {
   }
   ~mpiIcollBcastPBImpl() {
 #if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
+    if (analysis_flags->running)
 #endif
-    rData->init(*send_req, IBCAST, REF_RANK);
-    rData->setCompletionCallback(completePBHB);
-    *send_req = rf.newHandle(*send_req, rData);
+    {
+      rData->init(*send_req, IBCAST, REF_RANK);
+      rData->setCompletionCallback(completePBHB);
+    }
+    *send_req = rf.newRequest(*send_req, rData, false);
   }
 };
 
@@ -101,7 +104,7 @@ struct mpiCollBcastInitPBImpl {
   }
   ~mpiCollBcastInitPBImpl() {
     rData->init(*send_req, PBCAST, REF_RANK);
-    *send_req = rf.newHandle(*send_req, rData);
+    *send_req = rf.newRequest(*send_req, rData, true);
   }
 };
 #endif
@@ -137,25 +140,26 @@ struct mpiIcollAllreducePBImpl {
   int rank;
 
   mpiIcollAllreducePBImpl(MPI_Comm comm, MPI_Request *request, int root = 0) {
+    rData = rf.newData();
+    send_req = request;
 #if OnlyActivePB
     if (!analysis_flags->running)
       return;
 #endif
     auto cData = cf.findData(comm);
     rank = cData->getRank();
-    send_req = request;
-    rData = rf.newData();
     loadThreadTimers(rData, REF_RANK);
     rData->IAllreduce(cData, rData->pb_reqs);
   }
   ~mpiIcollAllreducePBImpl() {
 #if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
+    if (analysis_flags->running)
 #endif
-    rData->init(*send_req, IALLREDUCE, REF_RANK);
-    rData->setCompletionCallback(completePBHB);
-    *send_req = rf.newHandle(*send_req, rData);
+    {
+      rData->init(*send_req, IALLREDUCE, REF_RANK);
+      rData->setCompletionCallback(completePBHB);
+    }
+    *send_req = rf.newRequest(*send_req, rData, false);
   }
 };
 
@@ -177,7 +181,7 @@ struct mpiCollAllreduceInitPBImpl {
   }
   ~mpiCollAllreduceInitPBImpl() {
     rData->init(*send_req, PALLREDUCE, REF_RANK);
-    *send_req = rf.newHandle(*send_req, rData);
+    *send_req = rf.newRequest(*send_req, rData, true);
   }
 };
 #endif
@@ -214,14 +218,14 @@ struct mpiIcollReducePBImpl {
 
   mpiIcollReducePBImpl(MPI_Comm comm, MPI_Request *request, int root)
       : root(root) {
+    rData = rf.newData();
+    send_req = request;
 #if OnlyActivePB
     if (!analysis_flags->running)
       return;
 #endif
     auto cData = cf.findData(comm);
     rank = cData->getRank();
-    send_req = request;
-    rData = rf.newData();
     loadThreadTimers(rData, REF_RANK);
     rData->IReduce(root, cData, rData->pb_reqs);
     if (root == rank) {
@@ -232,11 +236,12 @@ struct mpiIcollReducePBImpl {
   }
   ~mpiIcollReducePBImpl() {
 #if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
+    if (analysis_flags->running)
 #endif
-    rData->init(*send_req, IREDUCE, REF_RANK, rank, nullptr, root);
-    *send_req = rf.newHandle(*send_req, rData);
+    {
+      rData->init(*send_req, IREDUCE, REF_RANK, rank, nullptr, root);
+    }
+    *send_req = rf.newRequest(*send_req, rData, false);
   }
 };
 
@@ -263,7 +268,7 @@ struct mpiCollReduceInitPBImpl {
   }
   ~mpiCollReduceInitPBImpl() {
     rData->init(*send_req, PREDUCE, REF_RANK, rank, nullptr, root);
-    *send_req = rf.newHandle(*send_req, rData);
+    *send_req = rf.newRequest(*send_req, rData, true);
   }
 };
 #endif
@@ -323,7 +328,7 @@ typedef mpiCollBcastInitPBImpl mpiCollBcastInitPB;
 #endif
 
 struct mpiIsendPB {
-  ipcMetric *uc;
+  ipcMetric *uc{nullptr};
   RequestData *rData;
   MPI_Request *send_req;
   int dest;
@@ -331,35 +336,37 @@ struct mpiIsendPB {
 
   mpiIsendPB(int dest, int tag, MPI_Comm comm, MPI_Request *request)
       : dest(dest) {
+    rData = rf.newData();
+    send_req = request;
 #if OnlyActivePB
     if (!analysis_flags->running)
       return;
 #endif
     if (dest == MPI_PROC_NULL)
       return;
-    rData = rf.newData();
     auto cData = cf.findData(comm);
     rank = cData->getRank();
-    send_req = request;
     uc = loadThreadTimers(rData);
     PMPI_Isend(uc, NUM_UC_VALUES, ipcData::ipcMpiType, dest, tag,
                cData->getDupComm(), rData->pb_reqs);
   }
   ~mpiIsendPB() {
 #if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
+    if (analysis_flags->running)
 #endif
-    if (dest == MPI_PROC_NULL)
-      return;
-    rData->init(*send_req, ISEND, dest);
-    rData->setCompletionCallback(completePBnoHB);
-    *send_req = rf.newHandle(*send_req, rData);
+    {
+      if (dest != MPI_PROC_NULL) {
+        rData->init(*send_req, ISEND, dest);
+        rData->setCompletionCallback(completePBnoHB);
+      }
+    }
+    *send_req = rf.newRequest(*send_req, rData, false);
+    assert(!rData->isPersistent());
   }
 };
 
 struct mpiSendInitPB {
-  ipcMetric *uc;
+  ipcMetric *uc{nullptr};
   RequestData *rData;
   MPI_Request *send_req;
   int dest;
@@ -367,35 +374,29 @@ struct mpiSendInitPB {
 
   mpiSendInitPB(int dest, int tag, MPI_Comm comm, MPI_Request *request)
       : dest(dest) {
-#if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
-#endif
+    rData = rf.newData();
+    send_req = request;
     if (dest == MPI_PROC_NULL)
       return;
     auto cData = cf.findData(comm);
+    uc = rData->values;
     rank = cData->getRank();
-    send_req = request;
-    rData = rf.newData();
     rData->setStartCallback(startPersPBHB);
     rData->setCompletionCallback(completePersPBnoHB);
     PMPI_Send_init(uc, NUM_UC_VALUES, ipcData::ipcMpiType, dest, tag,
                    cData->getDupComm(), rData->pb_reqs);
   }
   ~mpiSendInitPB() {
-#if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
-#endif
-    if (dest == MPI_PROC_NULL)
-      return;
-    rData->init(*send_req, PSEND, dest);
-    *send_req = rf.newHandle(*send_req, rData);
+    if (dest != MPI_PROC_NULL) {
+      rData->init(*send_req, PSEND, dest);
+    }
+    *send_req = rf.newRequest(*send_req, rData, true);
+    assert(rData->isPersistent());
   }
 };
 
 struct mpiSendPB {
-  ipcMetric *uc;
+  ipcMetric *uc{nullptr};
   RequestData rData{};
   int dest;
   int rank;
@@ -418,14 +419,68 @@ struct mpiSendPB {
     if (!analysis_flags->running)
       return;
 #endif
-    if (dest == MPI_PROC_NULL)
+    if (dest != MPI_PROC_NULL)
       return;
     PMPI_Waitall(2, rData.pb_reqs, MPI_STATUSES_IGNORE);
   }
 };
 
+struct mpiMprobePB {
+  ipcMetric *uc{nullptr};
+  MPI_Comm comm;
+  MPI_Message *message;
+  CommData *cData;
+  MPI_Status tStatus;
+  MPI_Status *pStatus;
+  int *flag;
+  int iflag{1};
+  int src{MPI_ANY_SOURCE};
+  int tag{MPI_ANY_TAG};
+  int rank;
+
+  mpiMprobePB(int src, int tag, MPI_Comm comm, MPI_Status **status,
+              MPI_Message *message)
+      : mpiMprobePB(src, tag, &iflag, comm, status, message) {}
+
+  mpiMprobePB(int src, int tag, int *flag, MPI_Comm comm, MPI_Status **status,
+              MPI_Message *message)
+      : comm(comm), message(message), pStatus(*status), flag(flag), src(src),
+        tag(tag) {
+#if OnlyActivePB
+    if (!analysis_flags->running)
+      return;
+#endif
+    if (src == MPI_PROC_NULL)
+      return;
+    if ((src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) &&
+        (*status == MPI_STATUS_IGNORE)) {
+      pStatus = *status = &tStatus;
+    }
+  }
+  ~mpiMprobePB() {
+    if (!*flag)
+      return;
+    auto rData = rf.newData();
+    *message = mf.newHandle(*message, rData);
+#if OnlyActivePB
+    if (!analysis_flags->running)
+      return;
+#endif
+    cData = cf.findData(comm);
+    rank = cData->getRank();
+    uc = rData->values;
+    if (src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) {
+      src = pStatus->MPI_SOURCE;
+      tag = pStatus->MPI_TAG;
+    }
+    rData->init(rData->handle, MPROBE, src, tag, cData);
+    PMPI_Irecv(uc, NUM_UC_VALUES, ipcData::ipcMpiType, src, tag,
+               cData->getDupComm(), rData->pb_reqs);
+  }
+};
+
 struct mpiRecvPB {
-  ipcMetric *uc;
+  ipcMetric *uc{nullptr};
   RequestData rData;
   CommData *cData;
   MPI_Status tStatus;
@@ -433,6 +488,20 @@ struct mpiRecvPB {
   int src;
   int tag;
   int rank;
+
+  mpiRecvPB(MPI_Message *message, MPI_Status **status) : pStatus(*status) {
+    auto *mData = mf.detachHandle(*message);
+#if OnlyActivePB
+    if (analysis_flags->running)
+#endif
+    {
+      rData = *mData;
+    }
+    *message = (MPI_Message)mData->handle;
+    mData->fini();
+    mf.returnData(mData);
+    src = rData.remote;
+  }
 
   mpiRecvPB(int src, int tag, MPI_Comm comm, MPI_Status **status)
       : pStatus(*status), src(src), tag(tag) {
@@ -474,26 +543,34 @@ struct mpiRecvPB {
 };
 
 struct mpiIrecvPB {
-  ipcMetric *uc;
+  ipcMetric *uc{nullptr};
   RequestData *rData;
   CommData *cData;
   MPI_Request *send_req;
   int rank;
+  KIND kind{IRECV};
   int src;
   int tag;
 
+  mpiIrecvPB(MPI_Message *message, MPI_Request *request)
+      : send_req(request), kind(IMRECV) {
+    rData = mf.detachHandle(*message);
+    *message = (MPI_Message)rData->handle;
+    src = rData->remote;
+  }
+
   mpiIrecvPB(int src, int tag, MPI_Comm comm, MPI_Request *request)
       : send_req(request), src(src), tag(tag) {
+    rData = rf.newData();
+    send_req = request;
 #if OnlyActivePB
     if (!analysis_flags->running)
       return;
 #endif
     if (src == MPI_PROC_NULL)
       return;
-    rData = rf.newData();
     cData = cf.findData(comm);
     rank = cData->getRank();
-    send_req = request;
     uc = rData->values;
     if (src != MPI_ANY_SOURCE && tag != MPI_ANY_TAG) {
       PMPI_Irecv(uc, NUM_UC_VALUES, ipcData::ipcMpiType, src, tag,
@@ -502,24 +579,28 @@ struct mpiIrecvPB {
   }
   ~mpiIrecvPB() {
 #if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
+    if (analysis_flags->running)
 #endif
-    if (src == MPI_PROC_NULL)
-      return;
-    if (src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) {
-      rData->init(*send_req, IRECV, src, tag, cData);
-      rData->setCompletionCallback(completePBWC);
-    } else {
-      rData->init(*send_req, IRECV, src);
-      rData->setCompletionCallback(completePBHB);
+    {
+      if (src != MPI_PROC_NULL) {
+        if (src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) {
+          rData->init(*send_req, IRECV, src, tag, cData);
+          rData->setCompletionCallback(completePBWC);
+        } else {
+          if (kind == IRECV)
+            rData->init(*send_req, kind, src);
+          rData->setCompletionCallback(completePBHB);
+          rData->setCancelCallback(cancelPB);
+        }
+      }
     }
-    *send_req = rf.newHandle(*send_req, rData);
+    *send_req = rf.newRequest(*send_req, rData, false);
+    assert(!rData->isPersistent());
   }
 };
 
 struct mpiRecvInitPB {
-  ipcMetric *uc;
+  ipcMetric *uc{nullptr};
   RequestData *rData;
   CommData *cData;
   MPI_Request *send_req;
@@ -529,22 +610,19 @@ struct mpiRecvInitPB {
 
   mpiRecvInitPB(int src, int tag, MPI_Comm comm, MPI_Request *request)
       : send_req(request), src(src), tag(tag) {
-#if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
-#endif
+    rData = rf.newData();
+    send_req = request;
     if (src == MPI_PROC_NULL)
       return;
-    rData = rf.newData();
     cData = cf.findData(comm);
     rank = cData->getRank();
-    send_req = request;
     uc = rData->values;
     if (src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) {
       rData->setCompletionCallback(completePBWC);
     } else {
       rData->setStartCallback(startPersPBnoHB);
       rData->setCompletionCallback(completePersPBHB);
+      rData->setCancelCallback(cancelPB);
       PMPI_Recv_init(uc, NUM_UC_VALUES, ipcData::ipcMpiType, src, tag,
                      cData->getDupComm(), rData->pb_reqs);
     }
@@ -552,18 +630,15 @@ struct mpiRecvInitPB {
     }
   }
   ~mpiRecvInitPB() {
-#if OnlyActivePB
-    if (!analysis_flags->running)
-      return;
-#endif
-    if (src == MPI_PROC_NULL)
-      return;
-    if (src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) {
-      rData->init(*send_req, IRECV, src, tag, cData);
-    } else {
-      rData->init(*send_req, IRECV, src);
+    if (src != MPI_PROC_NULL) {
+      if (src == MPI_ANY_SOURCE || tag == MPI_ANY_TAG) {
+        rData->init(*send_req, IRECV, src, tag, cData);
+      } else {
+        rData->init(*send_req, IRECV, src);
+      }
     }
-    *send_req = rf.newHandle(*send_req, rData);
+    *send_req = rf.newRequest(*send_req, rData, true);
+    assert(rData->isPersistent());
   }
 };
 

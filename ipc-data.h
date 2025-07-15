@@ -7,11 +7,11 @@
 #define NUM_UC_INT64 1
 
 struct depMetric {
-  double fvalues[NUM_UC_DOUBLE]; 
+  double fvalues[NUM_UC_DOUBLE];
   int64_t ivalues[NUM_UC_INT64];
 };
 
-#if NUM_UC_INT64>0
+#if NUM_UC_INT64 > 0
 using ipcMetric = depMetric;
 #else
 using ipcMetric = double;
