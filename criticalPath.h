@@ -187,7 +187,7 @@ public:
       : refValue(values.fvalues[0]), depValue(values.ivalues[0]) {}
   void loadValues(depMetric &values) {
     values.fvalues[0] = refValue;
-//    values.ivalues[0] = depValue;
+    values.ivalues[0] = depValue;
   }
   double getTime() { return refValue; }
 #ifdef EE_CPT

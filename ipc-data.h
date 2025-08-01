@@ -8,7 +8,7 @@
 
 struct depMetric {
   double fvalues[NUM_UC_DOUBLE];
-  int64_t ivalues[NUM_UC_INT64];
+  double ivalues[NUM_UC_INT64];
 };
 
 #if NUM_UC_INT64 > 0

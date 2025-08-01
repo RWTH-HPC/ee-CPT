@@ -16,7 +16,9 @@ double energy_unit = 0.000061;
 
 void likwidPowerInit() {
   int cpuid = 0;
+//#ifdef EE_CPT_DEBUG
 //  perfmon_setVerbosity(3);
+//#endif
   int topo_initialized = topology_init();
   if (topo_initialized < 0) {
       printf("topology_init error");

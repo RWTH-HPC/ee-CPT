@@ -25,6 +25,11 @@
 #include <dlfcn.h>
 #include <iostream>
 #include <cstdlib>
+
+using MainFunc = int(*)(int, char**, char**);
+
+static MainFunc real_main = nullptr;
+static bool finalized = false;
 #endif
 
 extern "C" void __cxa_pure_virtual() {
@@ -150,6 +155,10 @@ void startMeasurement(double time) {
   auto initialStart = startProgrammTime;
   startProgrammTime = time;
 #ifdef EE_CPT
+  likwidPowerInit();
+#ifdef EE_CPT_DEBUG
+  likwidPowerInfo();
+#endif
   startProgrammEnergy = likwidPowerStart(0, PKG);
 #endif
   if (analysis_flags->verbose)
@@ -160,9 +169,7 @@ void startMeasurement(double time) {
 void stopMeasurement(double time) {
   endProgrammTime = time;
 #ifdef EE_CPT
-  printf("StopMeasurement start\n");
   endProgrammEnergy = likwidPowerStop(0, PKG);
-  printf("StopMeasurement end\n");
 #endif
 }
 
@@ -211,10 +218,12 @@ void finishMeasurement() {
 
   double totalRuntimeReal = endProgrammTime - startProgrammTime;
 #ifdef EE_CPT
-//  printf("Total runtime real: %lf sec\n", totalRuntimeReal);
-  double totalRuntimeRealEnergy = likwidPowerPrint(startProgrammEnergy, endProgrammEnergy, PKG);
   thread_local_clock->StopEnergy(endProgrammEnergy);
-  printf("Total runtime real energy: %lf J\n", totalRuntimeRealEnergy);
+  if (!finalized) {
+    finalized = true;
+    endProgrammEnergy = likwidPowerStop(0, PKG);
+  }
+  double totalRuntimeRealEnergy = likwidPowerPrint(startProgrammEnergy, endProgrammEnergy, PKG);
 #endif
   // get max and avg Computation accross all threads
   MPI_COUNTS proc_counts, total_counts;
@@ -230,7 +239,7 @@ void finishMeasurement() {
       double curr_uc_e = tclock->useful_computation_thread.getEnergy();
       double curr_oot_e = tclock->outsideomp_thread.getEnergy();
 #ifdef EE_CPT_DEBUG
-      std::cout << "Thread " << i << ":\n"
+      std::cout << "MPI rank " << myProcId << " (Thread " << i << "):\n"
                 << "UC Critical Time: " << tclock->useful_computation_critical.getTime() << "s\n"
                 << "UC Proc Time: " << tclock->useful_computation_proc.getTime() << "s\n"
                 << "UC Thread Time: " << tclock->useful_computation_thread.getTime() << "s\n"
@@ -307,12 +316,12 @@ void finishMeasurement() {
                 MPI_MAX, 0, MPI_COMM_WORLD);
     PMPI_Reduce(&uc_avg, &avgComputation, NUM_SHARED_METRICS, MPI_DOUBLE,
                 MPI_SUM, 0, MPI_COMM_WORLD);
-//#ifdef EE_CPT
-//    PMPI_Reduce(&uc_max_e, &maxComputationEnergy, NUM_SHARED_METRICS, MPI_DOUBLE,
-//                MPI_MAX, 0, MPI_COMM_WORLD);
-//    PMPI_Reduce(&uc_avg_e, &avgComputationEnergy, NUM_SHARED_METRICS, MPI_DOUBLE,
-//                MPI_SUM, 0, MPI_COMM_WORLD);
-//#endif
+#ifdef EE_CPT
+    PMPI_Reduce(&uc_max_e, &maxComputationEnergy, NUM_SHARED_METRICS, MPI_DOUBLE,
+                MPI_MAX, 0, MPI_COMM_WORLD);
+    PMPI_Reduce(&uc_avg_e, &avgComputationEnergy, NUM_SHARED_METRICS, MPI_DOUBLE,
+                MPI_SUM, 0, MPI_COMM_WORLD);
+#endif
     PMPI_Reduce(&num_threads, &total_threads, 1, MPI_INT, MPI_SUM, 0,
                 MPI_COMM_WORLD);
     PMPI_Reduce(&proc_counts, &total_counts, sizeof(proc_counts) / sizeof(int),
@@ -320,11 +329,11 @@ void finishMeasurement() {
     double localRuntimeReal = totalRuntimeReal;
     PMPI_Reduce(&localRuntimeReal, &totalRuntimeReal, 1, MPI_DOUBLE, MPI_MAX, 0,
                 MPI_COMM_WORLD);
-//#ifdef EE_CPT
-//    double localRuntimeRealEnergy = totalRuntimeRealEnergy;
-//    PMPI_Reduce(&localRuntimeRealEnergy, &totalRuntimeRealEnergy, 1, MPI_DOUBLE, MPI_MAX, 0,
-//                MPI_COMM_WORLD);
-//#endif
+#ifdef EE_CPT
+    double localRuntimeRealEnergy = totalRuntimeRealEnergy;
+    PMPI_Reduce(&localRuntimeRealEnergy, &totalRuntimeRealEnergy, 1, MPI_DOUBLE, MPI_MAX, 0,
+                MPI_COMM_WORLD);
+#endif
     PMPI_Comm_size(MPI_COMM_WORLD, &number_of_procs);
     avgComputation[1] = avgComputation[1] / number_of_procs;
     avgComputation[3] = avgComputation[3] / number_of_procs;
@@ -333,15 +342,15 @@ void finishMeasurement() {
     avgComputation[2] = avgComputation[2] / total_threads;
     avgComputation[5] = avgComputation[5] / total_threads;
     avgComputation[6] = avgComputation[6] / total_threads;
-//#ifdef EE_CPT
-//    avgComputationEnergy[1] = avgComputationEnergy[1] / number_of_procs;
-//    avgComputationEnergy[3] = avgComputationEnergy[3] / number_of_procs;
-//    avgComputationEnergy[4] = avgComputationEnergy[4] / number_of_procs;
-//    avgComputationEnergy[0] = avgComputationEnergy[0] / total_threads;
-//    avgComputationEnergy[2] = avgComputationEnergy[2] / total_threads;
-//    avgComputationEnergy[5] = avgComputationEnergy[5] / total_threads;
-//    avgComputationEnergy[6] = avgComputationEnergy[6] / total_threads;
-//#endif
+#ifdef EE_CPT
+    avgComputationEnergy[1] = avgComputationEnergy[1] / number_of_procs;
+    avgComputationEnergy[3] = avgComputationEnergy[3] / number_of_procs;
+    avgComputationEnergy[4] = avgComputationEnergy[4] / number_of_procs;
+    avgComputationEnergy[0] = avgComputationEnergy[0] / total_threads;
+    avgComputationEnergy[2] = avgComputationEnergy[2] / total_threads;
+    avgComputationEnergy[5] = avgComputationEnergy[5] / total_threads;
+    avgComputationEnergy[6] = avgComputationEnergy[6] / total_threads;
+#endif
   } else
 #endif
   {
@@ -579,16 +588,16 @@ void finishMeasurement() {
             SerE_e * analysis_flags->metric_factor);
     fprintf(of, "    Transfer Efficiency:            %6.3lf\n",
             TE_e * analysis_flags->metric_factor);
-//    fprintf(of, "  MPI Parallel Efficiency:          %6.3lf\n",
-//            mpiPE_e * analysis_flags->metric_factor);
-//    fprintf(of, "    MPI Load Balance:               %6.3lf\n",
-//            mpiLB_e * analysis_flags->metric_factor);
-//    fprintf(of, "    MPI Communication Efficiency:   %6.3lf\n",
-//            mpiCommE_e * analysis_flags->metric_factor);
-//    fprintf(of, "      MPI Serialisation Efficiency: %6.3lf\n",
-//            mpiSerE_e * analysis_flags->metric_factor);
-//    fprintf(of, "      MPI Transfer Efficiency:      %6.3lf\n",
-//            mpiTE_e * analysis_flags->metric_factor);
+    fprintf(of, "  MPI Parallel Efficiency:          %6.3lf\n",
+            mpiPE_e * analysis_flags->metric_factor);
+    fprintf(of, "    MPI Load Balance:               %6.3lf\n",
+            mpiLB_e * analysis_flags->metric_factor);
+    fprintf(of, "    MPI Communication Efficiency:   %6.3lf\n",
+            mpiCommE_e * analysis_flags->metric_factor);
+    fprintf(of, "      MPI Serialisation Efficiency: %6.3lf\n",
+            mpiSerE_e * analysis_flags->metric_factor);
+    fprintf(of, "      MPI Transfer Efficiency:      %6.3lf\n",
+            mpiTE_e * analysis_flags->metric_factor);
     fprintf(of, "  OMP Parallel Efficiency:          %6.3lf\n",
             ompPE_e * analysis_flags->metric_factor);
     fprintf(of, "    OMP Load Balance:               %6.3lf\n",
@@ -687,11 +696,6 @@ void stopTool() {
 }
 
 #ifdef EE_CPT
-using MainFunc = int(*)(int, char**, char**);
-
-static MainFunc real_main = nullptr;
-static bool finalized = false;
-
 static int my_main(int argc, char** argv, char** envp) {
 
   int ret = real_main(argc, argv, envp);
