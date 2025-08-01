@@ -4,6 +4,9 @@
 #include <omp.h>
 #include <mpi.h>
 
+#define omp_control_tool_start 1
+#define omp_control_tool_end 4
+
 int main(int argc, char** argv) {
   int num_threads = 4;
   int num_iter = 1;
@@ -36,7 +39,6 @@ int main(int argc, char** argv) {
       end_time = omp_get_wtime();
 
 #pragma omp barrier
-#pragma omp master
       {
         printf("[Rank %d] Region 1: Thread %d slept %.3f seconds\n",
                world_rank, thread_id, end_time - start_time);
@@ -44,6 +46,8 @@ int main(int argc, char** argv) {
     }
   }
 
+  MPI_Pcontrol(1);
+  omp_control_tool(omp_control_tool_start, 0, NULL);
   // Parallel region 2 (fewer threads)
 #pragma omp parallel private(start_time, end_time) num_threads(3)
   {
@@ -54,13 +58,14 @@ int main(int argc, char** argv) {
       end_time = omp_get_wtime();
 
 #pragma omp barrier
-#pragma omp master
       {
         printf("[Rank %d] Region 2: Thread %d slept %.3f seconds\n",
                world_rank, thread_id, end_time - start_time);
       }
     }
   }
+  MPI_Pcontrol(0);
+  omp_control_tool(omp_control_tool_end, 0, NULL);
 
   MPI_Barrier(MPI_COMM_WORLD);
   if (world_rank == 0) {

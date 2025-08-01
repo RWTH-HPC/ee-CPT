@@ -28,4 +28,8 @@ cd test
 $CC omp_test.cpp -fopenmp -I$LIKWID_ROOT/include -L$LIKWID_ROOT/lib -llikwid -I.. -DLIKWID -g -o omp_test && \
 LD_PRELOAD=../libEECPT.impi.so OMP_TOOL_LIBRARIES=../libEECPT.impi.so ./omp_test
 
+$MPICC mpi_omp_test.cpp -fopenmp -I$LIKWID_ROOT/include -L$LIKWID_ROOT/lib -llikwid -I.. -DLIKWID -g -o mpi_omp_test && \
+$MPIEXEC -n 1 env LD_PRELOAD=../libEECPT.impi.so env OMP_TOOL_LIBRARIES=../libEECPT.impi.so ./mpi_omp_test
+
+
 #likwid-powermeter test/omp_test
