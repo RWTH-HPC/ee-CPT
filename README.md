@@ -1,62 +1,18 @@
-# On-the-fly critical-path tool
-<img src="media/OTF-CPT.png" hspace="5" vspace="5" height="45%" width="45%" alt="OTF-CPT Logo" title="OTF-CPT" align="right" />
+# EE-CPT
 
-Tool to collect and report model factors (aka. fundamental performance factors) for hybrid MPI + OpenMP applications on-the-fly.
+Performance analysis tool built on top of OTF-CPT (On-The-Fly Critical-Path Tool), designed to collect and report fundamental performance factors for hybrid MPI + OpenMP applications --- with a critical distinction: it uses energy consumption rather than execution time as the primary performance metric.
 
-## Building with CMake
-The C/C++ compiler needs to support OMPT (which is provided by icc/clang and others, but not gcc)
-### Basic Cmake
+## Building with Make
 ```
-mkdir BUILD
-cd BUILD
-cmake ../
-make -j8
-```
-
-### Building with Clang
-To use clang with IntelMPI/OpenMPI/MPICH, export the following env variables first:
-```
-export MPICH_CC=clang; export MPICH_CXX=clang++;
-export OMPI_CC=clang; export OMPI_CXX=clang++;
-mkdir BUILD
-cd BUILD
-CC=clang CXX=clang++ cmake ../
-make -j8
-```
-
-### Using libc++ with Clang-based compilers
-For broad compatibility with applications and libraries built with mixed
-compiler setups (e.g. gfortran + clang++), OTF-CPT tries to avoid dependency 
-to a C++ runtime library. If GNU C++ headers are available, they are 
-preferred for building OTF-CPT (which is also the default). 
-
-If no GNU C++ headers are available, OTF-CPT can be built by explicitly using
-LLVM's C++ runtime library (libc++) by configuring OTF-CPT with the cmake
-flag `-DOTFCPT_USE_LLVM_LIBCPP=ON`.
-
-### Building with MPICH + Clang on Ubuntu
-The MPICH compiler wrapper on Ubuntu bricks MPI detection in cmake, work-around as following:
-```
-export MPICH_CC=clang; export MPICH_CXX=clang++;
-mkdir BUILD
-cd BUILD
-CC=mpicc.mpich CXX=mpicxx.mpich LDFLAGS=-flto=auto cmake ../
-make -j8
-```
-
-### Building with OpenMPI + Clang on Ubuntu
-```
-export OMPI_CC=clang; export OMPI_CXX=clang++;
-mkdir BUILD
-cd BUILD
-CC=mpicc.openmpi CXX=mpicxx.openmpi cmake ../
-make -j8
+make clean
+make lib
 ```
 
 ## Using the tool with an application
-Depending on the system and how libomp.so is built, LD_PRELOAD and OMP_TOOL_LIBRARIES might both be necessary. Assuming a cmake build as described above, an application with OTF-CPT is executed like:
+Depending on the system and how libomp.so is built, LD_PRELOAD and OMP_TOOL_LIBRARIES might both be necessary. Assuming a cmake build as described above, an application with УУ-CPT is executed like:
 ```
-$(MPIRUN) -np 2 env OMP_NUM_THREADS=4 LD_PRELOAD=./BUILD/libOTFCPT.so OMP_TOOL_LIBRARIES=./BUILD/libOTFCPT.so ./app
+$MPIEXEC -n 2 env LD_PRELOAD=../libEECPT.impi.so env OMP_TOOL_LIBRARIES=../libEECPT.impi.so ./app
+
 ```
 
 At the moment, the tool supports selective instrumentation with a single pair of start/stop markers:
@@ -144,27 +100,6 @@ encountered.</td>
 </tbody>
 </table>
 
-## Plotting results of a scaling experiment
-
-The script `CPT-plot.py` expects all OTF-CPT output files for a scaling experiment in a single directory.
-The script expects the relative or absolute path of this directory as an argument. The directory name 
-will be used as experiment name when generating the output.
-The individual output files should follow the naming convention `<prefix>-<nprocs>x<nthreads>.<suffix>`.
-Prefix and suffix can be chosen freely, the script will only open and parse files with names containing 
-`-<nprocs>x<nthreads>.`.
-
-In the following example we have five output files, execute the script which renders four graphic files 
-with color coded metric table and scaling plots:
-```
-$ ls script/data
-data-128x12.txt  data-16x12.txt  data-32x12.txt  data-64x12.txt  data-8x12.txt
-$ python3 script/CPT-plot.py script/data
-$ ls data_*
-data_graph.pdf  data_graph.png  data_metrics.pdf  data_metrics.png
-```
-
-
-
 ## Files
 ### MPI Function Wrappers
 - completion-wrappers.cpp  - Request completion calls
@@ -182,11 +117,5 @@ data_graph.pdf  data_graph.png  data_metrics.pdf  data_metrics.png
 - gen-nb-wrappers.w
 - gen-wrappers.w
 
-```
-external/wrap/wrap.py -s -n gen-wrappers.w -o gen-wrappers.cpp
-```
-
-## Publications
-
-- **Joachim Protze, Fabian Orland, Kingshuk Haldar, Thore Koritzius, Christian Terboven**: *On-the-Fly Calculation of Model Factors for Multi-paradigm Applications*. Euro-Par 2022
-- **Joachim Jenke, Michael Knobloch, Marc-André Hermanns, Simon Schwitanski**: *A Shim Layer for Transparently Adding Meta Data to MPI Handles*. EuroMPI 2023
+### LIKWID Handler
+- likwid-handler.cpp - LIKWID handler for EE-CPT
