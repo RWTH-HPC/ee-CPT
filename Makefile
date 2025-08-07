@@ -1,4 +1,4 @@
-LIKWID_ROOT=/cvmfs/software.hpc.rwth.de/Linux/RH8/x86_64/intel/sapphirerapids/software/likwid/5.4.0-GCCcore-11.3.0
+LIKWID_ROOT=/cvmfs/software.hpc.rwth.de/Linux/RH9/x86_64/intel/sapphirerapids/software/likwid/5.4.1-GCCcore-11.3.0
 
 #CXXFLAGS=-gdwarf-4 -qopenmp -O3 -std=c++17 -I$(LIKWID_ROOT)/include -DUSE_MPI -DEE_CPT -fPIC -I$(PWD) -g
 CXXFLAGS=-gdwarf-4 -qopenmp -O3 -std=c++17 -I$(LIKWID_ROOT)/include -DUSE_MPI -DDEBUG_CLOCKS -DEE_CPT_DEBUG -DEE_CPT -fPIC -I$(PWD) -g

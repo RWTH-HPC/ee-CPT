@@ -240,18 +240,18 @@ void finishMeasurement() {
       double curr_oot_e = tclock->outsideomp_thread.getEnergy();
 #ifdef EE_CPT_DEBUG
       std::cout << "MPI rank " << myProcId << " (Thread " << i << "):\n"
-                << "UC Critical Time: " << tclock->useful_computation_critical.getTime() << "s\n"
-                << "UC Proc Time: " << tclock->useful_computation_proc.getTime() << "s\n"
-                << "UC Thread Time: " << tclock->useful_computation_thread.getTime() << "s\n"
-                << "Outside OMP Critical Time: " << tclock->outsideomp_critical.getTime() << "s\n"
-                << "Outside OMP Proc Time: " << tclock->outsideomp_proc.getTime() << "s\n"
-                << "Outside OMP Thread Time: " << tclock->outsideomp_thread.getTime() << "s\n\n"
-                << "UC Critical Energy: " << tclock->useful_computation_critical.getEnergy() << "J\n"
-                << "UC Proc Energy: " << tclock->useful_computation_proc.getEnergy() << "J\n"
-                << "UC Thread Energy: " << tclock->useful_computation_thread.getEnergy() << "J\n"
-                << "Outside OMP Critical Energy: " << tclock->outsideomp_critical.getEnergy() << "J\n"
-                << "Outside OMP Proc Energy: " << tclock->outsideomp_proc.getEnergy() << "J\n"
-                << "Outside OMP Thread Energy: " << tclock->outsideomp_thread.getEnergy() << "J\n"
+                << "UC Critical Time (Rank: " << myProcId << " Thread: " << i << "): " << tclock->useful_computation_critical.getTime() << "s\n"
+                << "UC Proc Time (Rank: " << myProcId << " Thread: " << i << "): " << tclock->useful_computation_proc.getTime() << "s\n"
+                << "UC Thread Time (Rank: " << myProcId << " Thread: " << i << "): " << tclock->useful_computation_thread.getTime() << "s\n"
+                << "Outside OMP Critical Time (Rank: " << myProcId << " Thread: " << i << "): " << tclock->outsideomp_critical.getTime() << "s\n"
+                << "Outside OMP Proc Time (Rank: " << myProcId << " Thread: " << i << "): " << tclock->outsideomp_proc.getTime() << "s\n"
+                << "Outside OMP Thread Time (Rank: " << myProcId << " Thread: " << i << "): " << tclock->outsideomp_thread.getTime() << "s\n\n"
+                << "UC Critical Energy (Rank: " << myProcId << " Thread: " << i << "): " << tclock->useful_computation_critical.getEnergy() << "J\n"
+                << "UC Proc Energy (Rank: " << myProcId << " Thread: " << i << "): " << tclock->useful_computation_proc.getEnergy() << "J\n"
+                << "UC Thread Energy (Rank: " << myProcId << " Thread: " << i << "): " << tclock->useful_computation_thread.getEnergy() << "J\n"
+                << "Outside OMP Critical Energy (Rank: " << myProcId << " Thread: " << i << "): " << tclock->outsideomp_critical.getEnergy() << "J\n"
+                << "Outside OMP Proc Energy (Rank: " << myProcId << " Thread: " << i << "): " << tclock->outsideomp_proc.getEnergy() << "J\n"
+                << "Outside OMP Thread Energy (Rank: " << myProcId << " Thread: " << i << "): " << tclock->outsideomp_thread.getEnergy() << "J\n"
                 << std::endl;
 #endif
 #endif
