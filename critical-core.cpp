@@ -23,13 +23,49 @@
 
 #ifdef EE_CPT
 #include <dlfcn.h>
-#include <iostream>
 #include <cstdlib>
+#include <thread>
+#include <atomic>
+#include <chrono>
+#include <fstream>
+#include <condition_variable>
+
+#include <iostream>
+uint32_t endProgrammEnergy;
 
 using MainFunc = int(*)(int, char**, char**);
 
 static MainFunc real_main = nullptr;
 static bool finalized = false;
+
+std::atomic<bool> is_monitor_thread_running{true};
+std::thread monitorThread;
+double totalEnergy = 0;
+std::mutex mtx;
+std::condition_variable cv;
+
+void monitor_thread() {
+  uint32_t lastEnergy = likwidPowerStart(0, PKG);
+  auto interval = static_cast<uint64_t>(likwidRAPLWrapEnergy(PKG) / likwidRAPLMaxPower(PKG) * 10e5 * 0.8);
+  std::unique_lock<std::mutex> lock(mtx);
+  while (is_monitor_thread_running) {
+    cv.wait_for(lock, std::chrono::seconds(interval), [](){ return !is_monitor_thread_running.load(); });
+    uint32_t currentEnergy = likwidPowerStart(0, PKG);
+    totalEnergy += likwidPowerPrint(lastEnergy, currentEnergy, PKG);
+    lastEnergy = currentEnergy;
+  }
+}
+
+void stop_monitor_thread() {
+  {
+      std::lock_guard<std::mutex> lock(mtx);
+      is_monitor_thread_running = false;
+  }
+  cv.notify_all();
+  if (monitorThread.joinable()) {
+    monitorThread.join();
+  }
+}
 #endif
 
 extern "C" void __cxa_pure_virtual() {
@@ -114,9 +150,6 @@ uint64_t my_next_id() {
 
 double totalProgrammTime = 0;
 double startProgrammTime = getTime(), endProgrammTime;
-#ifdef EE_CPT
-uint32_t startProgrammEnergy, endProgrammEnergy;
-#endif
 double crit_path_useful_time = 0;
 
 Vector<THREAD_CLOCK *> *thread_clocks = nullptr;
@@ -154,13 +187,6 @@ void resetMpiClock(THREAD_CLOCK *thread_clock) {
 void startMeasurement(double time) {
   auto initialStart = startProgrammTime;
   startProgrammTime = time;
-#ifdef EE_CPT
-  likwidPowerInit();
-#ifdef EE_CPT_DEBUG
-  likwidPowerInfo();
-#endif
-  startProgrammEnergy = likwidPowerStart(0, PKG);
-#endif
   if (analysis_flags->verbose)
     fprintf(analysis_flags->output, "Initialize after %lf s\n",
             startProgrammTime - initialStart);
@@ -170,6 +196,7 @@ void stopMeasurement(double time) {
   endProgrammTime = time;
 #ifdef EE_CPT
   endProgrammEnergy = likwidPowerStop(0, PKG);
+  stop_monitor_thread();
 #endif
 }
 
@@ -221,9 +248,14 @@ void finishMeasurement() {
   thread_local_clock->StopEnergy(endProgrammEnergy);
   if (!finalized) {
     finalized = true;
-    endProgrammEnergy = likwidPowerStop(0, PKG);
+    stop_monitor_thread();
   }
-  double totalRuntimeRealEnergy = likwidPowerPrint(startProgrammEnergy, endProgrammEnergy, PKG);
+
+//  Old version: Overflow for longer than 20 minutes at CLAIX23
+//  double totalRuntimeRealEnergy = likwidPowerPrint(startProgrammEnergy, endProgrammEnergy, PKG);
+
+  double totalRuntimeRealEnergy = totalEnergy;
+//  std::cout << "Total Time : " << totalRuntimeReal << "s, Total Energy: " << totalRuntimeRealEnergy << "J\n";
 #endif
   // get max and avg Computation accross all threads
   MPI_COUNTS proc_counts, total_counts;
@@ -254,6 +286,37 @@ void finishMeasurement() {
                 << "Outside OMP Thread Energy (Rank: " << myProcId << " Thread: " << i << "): " << tclock->outsideomp_thread.getEnergy() << "J\n"
                 << std::endl;
 #endif
+      std::ofstream reportFile;
+      std::string filename = "report_rank" + std::to_string(myProcId) + ".csv";
+      if (i == 0) {
+        reportFile.open(filename, std::ios::out);
+        reportFile << "rank,thr,uc_ct,uc_pt,uc_tt,"
+                      "ooc_ct,ooc_pt,ooc_tt,total_runtime,"
+                      "uc_ce,uc_pe,uc_te,ooc_ce,ooc_pe,ooc_te,"
+                      "total_energy\n";
+      } else {
+        reportFile.open(filename, std::ios::app);
+      }
+
+      reportFile
+            << myProcId << "," << i << ","
+            << tclock->useful_computation_critical.getTime() << ","
+            << tclock->useful_computation_proc.getTime() << ","
+            << tclock->useful_computation_thread.getTime() << ","
+            << tclock->outsideomp_critical.getTime() << ","
+            << tclock->outsideomp_proc.getTime() << ","
+            << tclock->outsideomp_thread.getTime() << ","
+            << totalRuntimeReal << ","
+            << tclock->useful_computation_critical.getEnergy() << ","
+            << tclock->useful_computation_proc.getEnergy() << ","
+            << tclock->useful_computation_thread.getEnergy() << ","
+            << tclock->outsideomp_critical.getEnergy() << ","
+            << tclock->outsideomp_proc.getEnergy() << ","
+            << tclock->outsideomp_thread.getEnergy() << ","
+            << totalRuntimeRealEnergy
+            << std::endl;
+
+      reportFile.close();
 #endif
       if (curr_uc > uc_max[0]) {
         uc_max[0] = curr_uc;
@@ -544,69 +607,69 @@ void finishMeasurement() {
     }
 
     fprintf(of, "\n----------------POP metrics----------------\n");
-    fprintf(of, "Parallel Efficiency:                %6.3lf\n",
+    fprintf(of, "Time Parallel Efficiency:                %6.3lf\n",
             PE * analysis_flags->metric_factor);
-    fprintf(of, "  Load Balance:                     %6.3lf\n",
+    fprintf(of, "Time   Load Balance:                     %6.3lf\n",
             LB * analysis_flags->metric_factor);
-    fprintf(of, "  Communication Efficiency:         %6.3lf\n",
+    fprintf(of, "Time   Communication Efficiency:         %6.3lf\n",
             CommE * analysis_flags->metric_factor);
-    fprintf(of, "    Serialisation Efficiency:       %6.3lf\n",
+    fprintf(of, "Time     Serialisation Efficiency:       %6.3lf\n",
             SerE * analysis_flags->metric_factor);
-    fprintf(of, "    Transfer Efficiency:            %6.3lf\n",
+    fprintf(of, "Time     Transfer Efficiency:            %6.3lf\n",
             TE * analysis_flags->metric_factor);
-    fprintf(of, "  MPI Parallel Efficiency:          %6.3lf\n",
+    fprintf(of, "Time   MPI Parallel Efficiency:          %6.3lf\n",
             mpiPE * analysis_flags->metric_factor);
-    fprintf(of, "    MPI Load Balance:               %6.3lf\n",
+    fprintf(of, "Time     MPI Load Balance:               %6.3lf\n",
             mpiLB * analysis_flags->metric_factor);
-    fprintf(of, "    MPI Communication Efficiency:   %6.3lf\n",
+    fprintf(of, "Time     MPI Communication Efficiency:   %6.3lf\n",
             mpiCommE * analysis_flags->metric_factor);
-    fprintf(of, "      MPI Serialisation Efficiency: %6.3lf\n",
+    fprintf(of, "Time       MPI Serialisation Efficiency: %6.3lf\n",
             mpiSerE * analysis_flags->metric_factor);
-    fprintf(of, "      MPI Transfer Efficiency:      %6.3lf\n",
+    fprintf(of, "Time       MPI Transfer Efficiency:      %6.3lf\n",
             mpiTE * analysis_flags->metric_factor);
-    fprintf(of, "  OMP Parallel Efficiency:          %6.3lf\n",
+    fprintf(of, "Time   OMP Parallel Efficiency:          %6.3lf\n",
             ompPE * analysis_flags->metric_factor);
-    fprintf(of, "    OMP Load Balance:               %6.3lf\n",
+    fprintf(of, "Time     OMP Load Balance:               %6.3lf\n",
             ompLB * analysis_flags->metric_factor);
-    fprintf(of, "    OMP Communication Efficiency:   %6.3lf\n",
+    fprintf(of, "Time     OMP Communication Efficiency:   %6.3lf\n",
             ompCommE * analysis_flags->metric_factor);
-    fprintf(of, "      OMP Serialisation Efficiency: %6.3lf\n",
+    fprintf(of, "Time       OMP Serialisation Efficiency: %6.3lf\n",
             ompSerE * analysis_flags->metric_factor);
-    fprintf(of, "      OMP Transfer Efficiency:      %6.3lf\n",
+    fprintf(of, "Time       OMP Transfer Efficiency:      %6.3lf\n",
             ompTE * analysis_flags->metric_factor);
     fprintf(of, "-------------------------------------------\n");
 
 #ifdef EE_CPT
     fprintf(of, "\n-----------Energy metrics (PKG)------------\n");
-    fprintf(of, "Parallel Efficiency:                %6.3lf\n",
+    fprintf(of, "Energy Parallel Efficiency:                %6.3lf\n",
             PE_e * analysis_flags->metric_factor);
-    fprintf(of, "  Load Balance:                     %6.3lf\n",
+    fprintf(of, "Energy   Load Balance:                     %6.3lf\n",
             LB_e * analysis_flags->metric_factor);
-    fprintf(of, "  Communication Efficiency:         %6.3lf\n",
+    fprintf(of, "Energy   Communication Efficiency:         %6.3lf\n",
             CommE_e * analysis_flags->metric_factor);
-    fprintf(of, "    Serialisation Efficiency:       %6.3lf\n",
+    fprintf(of, "Energy     Serialisation Efficiency:       %6.3lf\n",
             SerE_e * analysis_flags->metric_factor);
-    fprintf(of, "    Transfer Efficiency:            %6.3lf\n",
+    fprintf(of, "Energy     Transfer Efficiency:            %6.3lf\n",
             TE_e * analysis_flags->metric_factor);
-    fprintf(of, "  MPI Parallel Efficiency:          %6.3lf\n",
+    fprintf(of, "Energy   MPI Parallel Efficiency:          %6.3lf\n",
             mpiPE_e * analysis_flags->metric_factor);
-    fprintf(of, "    MPI Load Balance:               %6.3lf\n",
+    fprintf(of, "Energy     MPI Load Balance:               %6.3lf\n",
             mpiLB_e * analysis_flags->metric_factor);
-    fprintf(of, "    MPI Communication Efficiency:   %6.3lf\n",
+    fprintf(of, "Energy     MPI Communication Efficiency:   %6.3lf\n",
             mpiCommE_e * analysis_flags->metric_factor);
-    fprintf(of, "      MPI Serialisation Efficiency: %6.3lf\n",
+    fprintf(of, "Energy       MPI Serialisation Efficiency: %6.3lf\n",
             mpiSerE_e * analysis_flags->metric_factor);
-    fprintf(of, "      MPI Transfer Efficiency:      %6.3lf\n",
+    fprintf(of, "Energy       MPI Transfer Efficiency:      %6.3lf\n",
             mpiTE_e * analysis_flags->metric_factor);
-    fprintf(of, "  OMP Parallel Efficiency:          %6.3lf\n",
+    fprintf(of, "Energy   OMP Parallel Efficiency:          %6.3lf\n",
             ompPE_e * analysis_flags->metric_factor);
-    fprintf(of, "    OMP Load Balance:               %6.3lf\n",
+    fprintf(of, "Energy     OMP Load Balance:               %6.3lf\n",
             ompLB_e * analysis_flags->metric_factor);
-    fprintf(of, "    OMP Communication Efficiency:   %6.3lf\n",
+    fprintf(of, "Energy     OMP Communication Efficiency:   %6.3lf\n",
             ompCommE_e * analysis_flags->metric_factor);
-    fprintf(of, "      OMP Serialisation Efficiency: %6.3lf\n",
+    fprintf(of, "Energy       OMP Serialisation Efficiency: %6.3lf\n",
             ompSerE_e * analysis_flags->metric_factor);
-    fprintf(of, "      OMP Transfer Efficiency:      %6.3lf\n",
+    fprintf(of, "Energy       OMP Transfer Efficiency:      %6.3lf\n",
             ompTE_e * analysis_flags->metric_factor);
     fprintf(of, "-------------------------------------------\n");
 #endif
@@ -665,6 +728,15 @@ void startTool(bool toolControl, ClockContext cc) {
       }
     }
 #endif
+
+#ifdef EE_CPT
+    likwidPowerInit();
+#ifdef EE_CPT_DEBUG
+    likwidPowerInfo();
+#endif
+    monitorThread = std::thread(monitor_thread);
+#endif
+
     if (analysis_flags->verbose)
       fprintf(analysis_flags->output, "starting tool\n");
     double time = getTime();
@@ -703,6 +775,7 @@ static int my_main(int argc, char** argv, char** envp) {
   if (!finalized) {
     finalized = true;
     endProgrammEnergy = likwidPowerStop(0, PKG);
+    stop_monitor_thread();
   }
 
   return ret;

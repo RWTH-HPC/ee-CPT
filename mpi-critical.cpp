@@ -8,6 +8,12 @@
 #include <execinfo.h>
 #include <mpi.h>
 
+#ifdef EE_CPT
+#include <fstream>
+#include <string>
+#include <cstdio>
+#endif
+
 #include "handle-data.h"
 #include "ipc-data.h"
 #include "mpi-critical.h"
@@ -217,11 +223,45 @@ int MPI_Finalize(void) {
       BaseMetric{max_uc.values[1]});
   thread_local_clock->outsideomp_critical.maxUpdate(
       BaseMetric{max_uc.values[2]});
-
+#ifdef EE_CPT
+  int number_of_procs;
+  PMPI_Comm_size(MPI_COMM_WORLD, &number_of_procs);
+#endif
   finishMeasurement();
   analysis_flags->running = false;
   ipcData::finiIpcData();
-  return PMPI_Finalize();
+  auto pmpi_finalize_return = PMPI_Finalize();
+#ifdef EE_CPT
+  if (myProcId == 0) {
+    std::ofstream finalFile("report.csv", std::ios::out);
+
+    finalFile << "rank,thr,uc_ct,uc_pt,uc_tt,"
+                 "ooc_ct,ooc_pt,ooc_tt,total_runtime,"
+                 "uc_ce,uc_pe,uc_te,ooc_ce,ooc_pe,ooc_te,"
+                 "total_energy\n";
+
+    for (int r = 0; r < number_of_procs; r++) {
+      std::string fname = "report_rank" + std::to_string(r) + ".csv";
+      std::ifstream in(fname);
+
+      std::string line;
+      bool skipHeader = true;
+      while (std::getline(in, line)) {
+        if (skipHeader) {
+          skipHeader = false;
+          continue;
+        }
+        finalFile << line << "\n";
+      }
+
+      in.close();
+      if (std::remove(fname.c_str()) != 0) {
+          std::perror(("Error deleting tmp file " + fname).c_str());
+      }
+    }
+  }
+#endif
+  return pmpi_finalize_return;
 }
 
 /************************

@@ -1,75 +1,89 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <omp.h>
+#include <iostream>
 #include <mpi.h>
+#include <omp.h>
+#include <math.h>
 
-#define omp_control_tool_start 1
-#define omp_control_tool_end 4
+#define ARRAY_SIZE 1000000
+#define NUM_ITER 100
+
+// Dummy compute-intensive function
+double compute_heavy(int id, int iter) {
+  double sum = 0.0;
+  for (int i = 0; i < ARRAY_SIZE; i++) {
+    sum += sin(i + id + iter) * cos(i + id);
+  }
+  return sum;
+}
 
 int main(int argc, char** argv) {
-  int num_threads = 4;
-  int num_iter = 1;
-  int sleep_time = 333333;  // microseconds
-
-  double start_time, end_time;
-
-  // Initialize MPI
   MPI_Init(&argc, &argv);
-  int world_rank, world_size;
-  MPI_Comm_rank(MPI_COMM_WORLD, &world_rank);
-  MPI_Comm_size(MPI_COMM_WORLD, &world_size);
+  double start_time = MPI_Wtime();
 
-  if (world_rank == 0) {
-    printf("Starting mpi_omp_test.c with %d MPI ranks\n", world_size);
-  }
+  int rank, size;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  MPI_Comm_size(MPI_COMM_WORLD, &size);
 
-  // Set number of threads globally
+  int num_threads = 4;
   omp_set_num_threads(num_threads);
-  if (world_rank == 0)
-    printf("omp_set_num_threads(%d)\n", num_threads);
 
-  // Parallel region 1
-#pragma omp parallel private(start_time, end_time)
-  {
-    int thread_id = omp_get_thread_num();
-    for (int i = 0; i < num_iter; i++) {
-      start_time = omp_get_wtime();
-      usleep(sleep_time * thread_id);
-      end_time = omp_get_wtime();
+  if (rank == 0)
+    printf("MPI ranks: %d, OpenMP threads per rank: %d\n", size, num_threads);
 
-#pragma omp barrier
-      {
-        printf("[Rank %d] Region 1: Thread %d slept %.3f seconds\n",
-               world_rank, thread_id, end_time - start_time);
-      }
+
+  // Buffer for communication
+  double* sendbuf = (double*)malloc(sizeof(double) * size);
+  double* recvbuf = (double*)malloc(sizeof(double) * size);
+  double local_result = 0.0;
+
+  for (int iter = 0; iter < NUM_ITER; iter++) {
+    double t0 = MPI_Wtime();
+
+    // Parallel compute region
+#pragma omp parallel
+    {
+      int tid = omp_get_thread_num();
+      double local = compute_heavy(rank * 100 + tid, iter);
+#pragma omp atomic
+      local_result += local;
+    }
+
+    double t1 = MPI_Wtime();
+
+    // Fill send buffer with dummy data
+    for (int i = 0; i < size; i++) {
+      sendbuf[i] = local_result + i + iter;
+    }
+
+    // Add artificial communication pressure
+    MPI_Alltoall(sendbuf, 1, MPI_DOUBLE, recvbuf, 1, MPI_DOUBLE, MPI_COMM_WORLD);
+
+    // Artificial delay to simulate synchronization overhead
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    double t2 = MPI_Wtime();
+
+    if (rank == 0 && iter % 10 == 0) {
+      printf("[Iter %d] Compute time: %.3f s, Comm+Sync time: %.3f s\n", iter, t1 - t0, t2 - t1);
     }
   }
 
-  MPI_Pcontrol(1);
-  omp_control_tool(omp_control_tool_start, 0, NULL);
-  // Parallel region 2 (fewer threads)
-#pragma omp parallel private(start_time, end_time) num_threads(3)
-  {
-    int thread_id = omp_get_thread_num();
-    for (int i = 0; i < num_iter; i++) {
-      start_time = omp_get_wtime();
-      usleep(sleep_time * thread_id);
-      end_time = omp_get_wtime();
+  // --- Add 20-minute sleep ---
+//  if (rank == 0) {
+//    printf("Sleeping 4 minutes to simulate long-running program...\n");
+//  }
+//  sleep(4 * 60);  // 4 minutes
 
-#pragma omp barrier
-      {
-        printf("[Rank %d] Region 2: Thread %d slept %.3f seconds\n",
-               world_rank, thread_id, end_time - start_time);
-      }
-    }
-  }
-  MPI_Pcontrol(0);
-  omp_control_tool(omp_control_tool_end, 0, NULL);
+  free(sendbuf);
+  free(recvbuf);
 
   MPI_Barrier(MPI_COMM_WORLD);
-  if (world_rank == 0) {
-    printf("End of the program\n");
+
+  double end_time = MPI_Wtime();
+  if (rank == 0) {
+    printf("Total runtime: %.3f seconds\n", end_time - start_time);
   }
 
   MPI_Finalize();

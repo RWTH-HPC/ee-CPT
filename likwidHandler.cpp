@@ -81,6 +81,16 @@ double likwidPowerPrint(uint32_t before, uint32_t after, PowerType domain) {
   return val;
 }
 
+double likwidRAPLWrapEnergy(PowerType domain) {
+  PowerInfo_t info = get_powerInfo();
+  return info->domains[domain].energyUnit * (double)(1ULL << 32);
+}
+
+double likwidRAPLMaxPower(PowerType domain) {
+  PowerInfo_t info = get_powerInfo();
+  return info->domains[domain].maxPower;
+}
+
 void likwidPowerInfo() {
   printf("\n\n-------------LIKWID Info--------------\n");
 
@@ -92,11 +102,11 @@ void likwidPowerInfo() {
   for(int i = 0; i < NUM_POWER_DOMAINS; i++) {
     printf("Name: %s (%x)\n", power_names[power_info->domains[i].type], power_info->domains[i].type);
     printf("Energy Unit: %f\n", power_info->domains[i].energyUnit);
-    printf("Support Status: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_STATUS);
-    printf("Support Perf: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_PERF);
-    printf("Support Policy: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_POLICY);
-    printf("Support Limit: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_LIMIT);
-    printf("Support Info: %d\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_INFO);
+    printf("Support Status: %llu\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_STATUS);
+    printf("Support Perf: %llu\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_PERF);
+    printf("Support Policy: %llu\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_POLICY);
+    printf("Support Limit: %llu\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_LIMIT);
+    printf("Support Info: %llu\n", power_info->domains[i].supportFlags & POWER_DOMAIN_SUPPORT_INFO);
     printf("TDP: %f\n", power_info->domains[i].tdp);
     printf("Min Power: %f\n", power_info->domains[i].minPower);
     printf("Max Power: %f\n", power_info->domains[i].maxPower);
