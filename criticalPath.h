@@ -116,6 +116,7 @@ protected:
   bool stopped{true};
 #ifdef EE_CPT
   uint32_t energy_before{0};
+  bool energy_measured{false};
 #endif
 
 public:
@@ -138,6 +139,7 @@ public:
     refValue -= ref.refValue;
 #ifdef EE_CPT
     energy_before = energy_before_local;
+    energy_measured = true;
 #else
     depValue -= ref.depValue;
 #endif
@@ -153,9 +155,9 @@ public:
     refValue += ref.refValue;
 #ifdef EE_CPT
     if (save_energy_measurement) {
-      if (energy_before != 0)
+      if (energy_measured)
         depValue += likwidPowerPrint(energy_before, energy_after, PKG);
-      energy_before = 0;
+      energy_measured = false;
     }
 #else
     depValue += ref.depValue;
@@ -163,9 +165,9 @@ public:
   }
 #ifdef EE_CPT
   void StopEnergy(uint32_t energy_after) {
-    if (energy_before != 0)
+    if (energy_measured)
       depValue += likwidPowerPrint(energy_before, energy_after, PKG);
-    energy_before = 0;
+     energy_measured = false;
   }
 #endif
 #ifdef EE_CPT

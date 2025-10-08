@@ -15,6 +15,10 @@ uint32_t likwidPowerStop(int cpuId, PowerType domain);
 
 double likwidPowerPrint(uint32_t before, uint32_t after, PowerType domain);
 
+double likwidRAPLWrapEnergy(PowerType domain);
+
+double likwidRAPLMaxPower(PowerType domain);
+
 void likwidPowerInfo();
 
 #endif //LIKWIDHANDLER_H
